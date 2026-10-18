@@ -24,13 +24,52 @@ stays SCP03t-encrypted for the eUICC).
 
 **Milestone M0 is done** (reference capture and first live decode, without
 the eUICC and without UI code): the test PKI, the nginx front, the mitmproxy
-addon, an eIM stand-in, the manual launcher and the port check. **M1 is under
-way**: the [proxy bridge](local-bridge/README.md) is in; the web page follows.
+addon, an eIM stand-in, the manual launcher and the port check. **M1 is done**:
+the [proxy bridge](local-bridge/README.md) and the esipaXplorer page with its
+*ESipa exchanges*, *Proxy* (logs) and *ASN.1 parser* tabs, *Load session…* and
+the exports. M2 brings process control from the page, the DNS responder and
+the TLS & HTTP view.
 
 ```
-npm test                       # node --test local-bridge/*.test.mjs (lab.conf renderer, INI writer)
-npm run render                 # node local-bridge/lab-conf.mjs: nginx/conf/lab.conf from local-bridge/lab.ini
+npm install
+npm run dev        # development server (http://localhost:5173)
+npm run build      # production build in dist/
+npm run typecheck  # tsc (application and vite.config.ts)
+npm run lint       # eslint
+npm test           # node --test local-bridge/*.test.mjs (proxy bridge, lab.conf renderer, INI writer)
+npm run vendor:check -- ../card-trace   # the files copied from card-trace against VENDORED.md
+npm run render     # node local-bridge/lab-conf.mjs: nginx/conf/lab.conf from local-bridge/lab.ini
 ```
+
+Built with Vite 8 and Tailwind CSS 4 like comXplorer (Chrome or Edge 111+;
+Chrome / Edge for writing exports into a folder). The pure utilities, the
+ASN.1 decoder, the payload view and the reader picker are copies of
+card-trace's files, listed with their SHA-256 and the few recorded edits in
+[`VENDORED.md`](VENDORED.md).
+
+## The page
+
+- **ESipa exchanges** — comXplorer's IPAd compact list fed live by the proxy
+  bridge: one line per exchange (server pill, function → answer, sizes,
+  begin, end, round trip, result pill and flags), unfolded into the Facts
+  chips (Host, Path, times, HTTP, Content-Type, X-Admin-Protocol, User-Agent,
+  TLS on both legs, BIP channel, origin) and the two payloads decoded against
+  the SGP.32 schema — *Sent to the eIM* / *Received from the eIM*; the search
+  field, *Detailed | Compact*, the function and server chips, *errors*, *204*,
+  *pending*, *Expand all* / *Collapse all*, *Clear*, and the expected
+  workflow (*Indirect | Direct*) with "N of M step(s) seen in order". A 204
+  reads "HTTP 204 · notification acknowledged"; a 502 is blamed on nginx
+  (mitmdump unreachable) or on mitmproxy (eIM unreachable) by the bridge.
+- **Proxy** — the nginx, mitmproxy and DNS responder cards, the consistency
+  lines, and the log viewer (NGINX, MITM, DNS, BRIDGE badges) tailing nginx's
+  access and error logs live.
+- **ASN.1 parser** — card-trace's tab against the same registry.
+- The panel: *Start the proxy* (from M2; the launcher until then), *Connect
+  the eUICC…* (M3), *Load session…* (the bridge's session folders, or a
+  folder / a `.jsonl` picked by hand, replayed offline with a strip under
+  the tab bar), the export chips `_Flows.jsonl`, `_ESipa.txt` (value
+  notation), `_Table.txt`, `_overview.png`.
+- `tools/fixtures/session-20261018-m1/` drives the tabs without hardware.
 
 ## Install on the lab PC
 
