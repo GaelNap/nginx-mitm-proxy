@@ -94,10 +94,32 @@ card-trace's files, listed with their SHA-256 and the few recorded edits in
 - The panel: *Start the proxy* / *Stop the proxy* (the bridge renders
   `lab.conf`, runs `nginx -t`, opens a session folder, starts mitmdump then
   nginx; a failure shows the `nginx -t` output or the port holder in a card),
-  *Connect the eUICC…* (M3), *Load session…* (the bridge's session folders, or a
-  folder / a `.jsonl` picked by hand, replayed offline with a strip under
-  the tab bar), the export chips `_Flows.jsonl`, `_ESipa.txt` (value
-  notation), `_Table.txt`, `_overview.png`.
+  *Connect the eUICC…* (the PC/SC reader picker, then an exclusive connect
+  and TERMINAL PROFILE by the CAT bridge; the status box reads "Reader ·
+  Registered on 001-01 · channel 1 UDP … · N APDU(s)"; *Release the eUICC*
+  stops the loop and frees the reader), *Load session…* (the bridge's session
+  folders, or a folder / a `.jsonl` picked by hand, replayed offline with a
+  strip under the tab bar), the export chips `_Flows.jsonl`, `_ESipa.txt`
+  (value notation), `_Table.txt`, `_APDU.pcapng` (GSMTAP frames, as
+  comXplorer writes them), `_overview.png`.
+- **Network** — the emulator state line ("Registered on 001-01 · channel 1
+  UDP 192.168.1.10:53"), the TERMINAL PROFILE in force with its highlight
+  chips and the *Authored | Reference (SIMple)* toggle (applied by *Apply and
+  reset the card*), the `network.ini` facts (PLMN, TAC, cell, access
+  technology, location status, IMEI, DNS handed out, addresses, buffer,
+  channels, poll interval, events) with the two policies and `force_polling`
+  as selects — each flagged `not faithful` while not default —, the channel
+  table (id, transport, destination and what the card asked, local port,
+  bytes, state, `rewritten`), the timers, the STATUS counter, the amber
+  "no proactive command" lines with their buttons, and the emulator event
+  list (state, proactive, envelope, channel, data, timer, refresh, error).
+- **APDU exchanges** — comXplorer's PC/SC grid (ETSI Instruction · Timestamp
+  · Duration · APDU Command · APDU Response, teal commands, amber responses,
+  status words coloured, AUTO for the `61xx` / `6Cxx` follow-ups); a row
+  unfolds into the byte-by-byte COMPREHENSION-TLV table of the proactive
+  command, terminal response or envelope; *Session overview* shows
+  comXplorer's analysis of the same APDUs (open channels, location, STATUS
+  runs, terminal profile).
 - `tools/fixtures/session-20261018-m1/` drives the tabs without hardware.
 
 ## Install on the lab PC
@@ -127,8 +149,8 @@ networks (or pre-create the two rules of PLAN.md A.8).
 | `nginx.exe` | `<Wi-Fi IP>:443` and `127.0.0.1:443` | the TLS front the eUICC talks to: TLS 1.2, the two SGP.32 ECDHE-ECDSA suites, P-256, the MITM leaf; plain HTTP/1.1 toward mitmdump; JSON access log |
 | `mitmdump.exe` | `127.0.0.1:8080` | reverse proxy toward the real eIM (SNI = eimFqdn, verified against the test CI); the `esipa_tap.py` addon records every message in the session folder's `flows.jsonl` and `flows.mitm`, the TLS key log of the eIM leg in `sslkeys.log` |
 | DNS responder (in the proxy bridge) | `<Wi-Fi IP>:53` | answers the eUICC's own queries for eimFqdn with the Wi-Fi IP (TTL 60), AAAA with NODATA, forwards the rest to the adapter's DNS, records the shadow answer |
-| `proxy-bridge.mjs` / CAT bridge (M3) | `127.0.0.1:8734` / `8735` | the two local bridges the web page talks to: the proxy bridge receives the addon's records, tails nginx's logs, owns the session folder and streams SSE ([details](local-bridge/README.md)) |
-| sessions | `C:\esipa-lab\sessions\YYYYMMDD-HHMMSS\` | one folder per run: `flows.jsonl`, `flows.mitm`, `sslkeys.log`, the rendered `lab.conf`, `nginx -T` |
+| `proxy-bridge.mjs` / `cat-bridge.mjs` | `127.0.0.1:8734` / `8735` | the two local bridges the web page talks to: the proxy bridge receives the addon's records, tails nginx's logs, owns the session folder and streams SSE; the CAT bridge owns the eUICC in its PC/SC reader (exclusive), runs the terminal emulator and streams every APDU ([details](local-bridge/README.md)) |
+| sessions | `C:\esipa-lab\sessions\YYYYMMDD-HHMMSS\` | one folder per run: `flows.jsonl`, `dns.jsonl`, `apdus.jsonl`, `cat.jsonl`, `flows.mitm`, `sslkeys.log`, `mitmdump.log`, the nginx logs of the session |
 
 ## First run (M0, by hand)
 

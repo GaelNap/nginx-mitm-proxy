@@ -178,5 +178,78 @@ esipaXplorer, a preview — is refused until you allow it:
 
 ## CAT local bridge
 
-Milestone M3 (`cat-bridge.mjs`, port 8735): the terminal emulator over
-`pcsc-helper.cs`. Not written yet; see PLAN.md §4.7.
+The one process that owns the eUICC in its PC/SC reader (PLAN.md §4.3, §4.7,
+A.4): it drives card-trace's `pcsc-helper.cs` in exclusive mode, runs the
+terminal emulator (`cat-emulator.mjs`: TERMINAL PROFILE, STATUS polling, the
+FETCH loop, PLI, timers, OPEN CHANNEL with real sockets, the qualifier-09 DNS
+answer, the envelopes, REFRESH) and streams every APDU and every emulator
+event to the page.
+
+### Start the bridge
+
+```
+node local-bridge/cat-bridge.mjs
+```
+
+or double-click `start-cat-bridge.bat` on Windows (no administrator rights).
+It listens on `http://127.0.0.1:8735` (`CAT_BRIDGE_PORT`; the web app reads
+`VITE_CAT_BRIDGE_URL`), reads `local-bridge/lab.ini` (`CAT_BRIDGE_LAB_INI`;
+`network.ini` next to it) and compiles `pcsc-helper.cs` with PowerShell at
+start so that the first click does not wait. `PCSC_HELPER` (or `lab.ini
+[paths] pcsc_helper`) names another helper: a path ending in `.mjs` is run
+with Node — `tools/fake-euicc.mjs` is the scripted fake card, which is how
+`node --test` and a PC without a reader exercise the whole bridge.
+
+### How it works
+
+- `GET /state` — `version` (3: the counter starts at 3 so that comXplorer's
+  `PCSC_BRIDGE_VERSION = 3` is satisfied too), the pcsc-bridge fields
+  (`helper`, `helperError`, `platform`, `service`, `serviceError`, `readers`,
+  `session`, `capture { state: 'off' }`, `elevated`), `selectedReader`,
+  `emulator` (state, profile in force, poll interval, STATUS counters,
+  registered, channels with local port and byte counters, timers, queued
+  envelopes, policies, `notFaithful`, the last error), `settings` (what
+  `network.ini` says), `lab` (`bindIp`, `dnsPort`, `httpsPort`, `fqdn`),
+  `sessionDir`, `apdus { count, lastSeq }`, `events { count }`.
+- `GET /events` — SSE: `state` now and on change, then `apdu` (card-trace's
+  `PcscExchange` shape plus `durationMs`, `auto`, `manual`) and `cat` events
+  (`kind`, `text`, `time`, `state`, …) with `id: <seq>`; `Last-Event-ID`
+  replays what was missed (5 000-event backlog). `GET /apdus?since=` is the
+  JSON backlog.
+- `POST /connect { reader, protocol, share }` — exclusive by default
+  (`SCARD_SHARE_EXCLUSIVE`); `SCARD_E_SHARING_VIOLATION` answers "The reader
+  is held by another program — close the PC/SC reader view in comXplorer (or
+  any LPA) and connect again."
+- `POST /start` — asks the proxy bridge (`PROXY_BRIDGE_URL`, 8734) for the
+  current session folder (else the newest one), then TERMINAL PROFILE and the
+  loop; `apdus.jsonl` and `cat.jsonl` are appended there. `409` with the
+  catalogue sentence when the card rejects the profile.
+- `POST /stop` — stops the loop, the timers and the sockets, keeps the
+  connection; `POST /disconnect` also releases the reader (*Release the
+  eUICC*); `POST /reset { cold }` — SCardReconnect, then TERMINAL PROFILE
+  again (*Apply and reset the card*).
+- `GET /network`, `POST /network { section, key, value } | { values }` —
+  `network.ini` read and written with its comments kept; the new settings
+  apply at once and a Location status envelope is re-sent while the loop runs.
+- `POST /action { name }` — `location-status`, `fire-timers`,
+  `force-polling` (409 unless `[terminal] force_polling = on`), `poll-now`,
+  `reference-profile` (writes `profile_active = reference`, cold reset,
+  TERMINAL PROFILE again).
+- `POST /transmit { apdu }` — a manual APDU, only while the loop is paused
+  (`409 LOOP_RUNNING` otherwise); `POST /clear` empties the backlog.
+- The same 403 contract and origin prompt as the proxy bridge
+  (`--allow <origin>`, `CAT_BRIDGE_ORIGINS`, `cat-allowed-origins.txt`).
+
+### Troubleshooting
+
+- **"The PC/SC helper failed"** — the `Add-Type` output is in the panel's
+  status box: PowerShell missing, or the smart card service stopped.
+- **"The reader is held by another program"** — another application has the
+  card (comXplorer's PC/SC view, an LPA): close it and connect again.
+- **"The card rejected TERMINAL PROFILE (SW 6D 00)"** — CAT is not available
+  on this logical channel or protocol: check T=0/T=1 in the reader picker.
+- **amber "N STATUS, no proactive command yet"** — after 10 STATUS the
+  Network tab offers *Send Location status again*, *Fire the timers*, *Use the
+  reference profile* and *Force polling* (PLAN §4.7).
+- **`rewritten` / `not faithful`** — a policy of `network.ini` changed where a
+  channel went; the Network tab names the case.
