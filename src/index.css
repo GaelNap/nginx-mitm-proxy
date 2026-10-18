@@ -1,0 +1,76 @@
+/* An @import of an external URL must come before every other rule: keep it first. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+/*
+  Tailwind CSS 4. Only the application sources are scanned for class names,
+  as with the Tailwind 3 `content` setting — not the trace files of
+  src/assets, local-bridge/ or the READMEs. Paths are relative to this file.
+*/
+@import 'tailwindcss' source(none);
+@source '../index.html';
+@source './**/*.{js,ts,jsx,tsx}';
+
+@theme {
+  /* Tailwind 3's sans stack: Tailwind 4's default one picks other fonts on Linux. */
+  --font-sans: ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+
+  /*
+    Tailwind 4 gives the text sizes unitless line heights, which children
+    inherit as a ratio: a text-[11px] cell inside a text-xs row would get a
+    14.7px line instead of 16px. The fixed line heights of Tailwind 3 keep
+    the rows, badges and tables at their height.
+  */
+  --text-xs--line-height: 1rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl--line-height: 2rem;
+}
+
+/*
+  Global styles live in the base layer: since Tailwind 4 uses real cascade
+  layers, a rule outside any layer would beat every utility class (a bare
+  `* { padding: 0 }` would cancel every p-* class). Preflight already resets
+  margins, paddings and box-sizing.
+*/
+@layer base {
+  /* Tailwind 4 gives buttons the default cursor; the app's buttons keep the pointer. */
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0b0e17;
+    color: #e4e6ed;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #252a3a;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3a4058;
+  }
+
+  ::selection {
+    background-color: #3b82f6;
+    color: #ffffff;
+  }
+}
