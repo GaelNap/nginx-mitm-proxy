@@ -45,7 +45,7 @@ columns after a deliberate change.
 | `src/index.css` | `src/index.css` | * | `e540e8080ec5c9fc3467b6a8620290714afda4ec1ff178c2fa929e5b7cfa3afe` | `e540e8080ec5c9fc3467b6a8620290714afda4ec1ff178c2fa929e5b7cfa3afe` |
 | `src/main.tsx` | `src/main.tsx` | * | `832842269af94b055b2cd42fd27a0f212773b36d20083b631b863cbb5f0fd09e` | `832842269af94b055b2cd42fd27a0f212773b36d20083b631b863cbb5f0fd09e` |
 | `src/vite-env.d.ts` | `src/vite-env.d.ts` | * | `65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5` | `65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5` |
-| `src/assets/sgp32-ipae-configuration.asn` | `src/assets/sgp32-ipae-configuration.asn` | * | `ee8b3467410a27a797980ae7c9cb3baa99bba5b3593aa9d0f8ca2d9961d66112` | `ee8b3467410a27a797980ae7c9cb3baa99bba5b3593aa9d0f8ca2d9961d66112` |
+| `src/assets/sgp32-ipae-configuration.asn` | `src/assets/sgp32-ipae-configuration.asn` | ° | `ee8b3467410a27a797980ae7c9cb3baa99bba5b3593aa9d0f8ca2d9961d66112` | `bbd2e6ba624df405b5a5535d19674d4f7cea8eb78076f141f3e8059ed490a891` |
 | `src/assets/es9plus-binding.asn` | `src/assets/es9plus-binding.asn` | * | `7e8048c21a54810e10fac05c47fadcd6bd91acba22f256744b362b84c29cbf32` | `7e8048c21a54810e10fac05c47fadcd6bd91acba22f256744b362b84c29cbf32` |
 | `src/assets/pkix-stubs.asn` | `src/assets/pkix-stubs.asn` | * | `0bacc4455d326949c453989fe100624bde00a14c21c5a5f2824c49dcf7bff510` | `0bacc4455d326949c453989fe100624bde00a14c21c5a5f2824c49dcf7bff510` |
 | `src/assets/sgp22-stubs.asn` | `src/assets/sgp22-stubs.asn` | * | `9af70ecf2853c7724fdd39b77bb0c6e7d0d0cb81a1fba2976d58c35adfdab649` | `9af70ecf2853c7724fdd39b77bb0c6e7d0d0cb81a1fba2976d58c35adfdab649` |
@@ -66,6 +66,17 @@ calls of `hexExporter.ts` and `sideFiles.ts`).
 
 ## Recorded edits
 
+- **`src/assets/sgp32-ipae-configuration.asn`** — the vendor additions are
+  split out into `src/assets/sgp32-vendor-overlay.asn` (M4, PLAN §4.5): the
+  Custom IPA Service types (`BF7F`), the IPA configuration request and result
+  (`EA`), the IPAe install parameters (`E2`), `ReasonForPollingType`,
+  `TrigPayload`, the vendor OIDs with the `VendorExtensions` registry and the
+  redefined `VendorSpecificExtension`, the `…Copy` aliases, and the vendor
+  field / alternatives of `GetEimPackageRequest`, `GetEimPackageResponse` and
+  `EimPackageResult` (redefined whole in the overlay, which comes first in
+  `buildRegistry`). The GSMA part keeps card-trace's "Version 0.14" text
+  otherwise; every fixture and session payload decodes to the same value
+  notation with the two files as with the one (checked at the split).
 - **`src/utils/sideFiles.ts`** — the `localStorage` key prefix
   `comxplorer.sidefile.` becomes `esipaxplorer.sidefile.`, so a comXplorer
   page on the same origin never shares its remembered `servers.ini` /
