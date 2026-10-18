@@ -190,7 +190,7 @@ async function withBridge(fn) {
   lab = setIniValue(lab, 'front', 'bind_ip', '127.0.0.1');
   const labPath = join(tmp, `lab-${port}.ini`);
   writeFileSync(labPath, lab);
-  const child = spawn(process.execPath, [join(here, 'proxy-bridge.mjs')], { env: { ...process.env, PROXY_BRIDGE_PORT: String(port), PROXY_BRIDGE_LAB_INI: labPath }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [join(here, 'proxy-bridge.mjs')], { env: { ...process.env, PROXY_BRIDGE_PORT: String(port), PROXY_BRIDGE_LAB_INI: labPath, PROXY_BRIDGE_LAB_CONF: join(tmp, `lab-${port}.conf`) }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   child.stdout.on('data', (c) => { out += c; });
   child.stderr.on('data', (c) => { out += c; });

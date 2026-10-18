@@ -27,7 +27,8 @@
  * Environment:
  *   PROXY_BRIDGE_PORT     HTTP port (default 8734)
  *   PROXY_BRIDGE_ORIGINS  web app origins allowed besides the pages of this computer, comma separated
- *   PROXY_BRIDGE_LAB_INI  another lab.ini (default: lab.ini next to this file)
+ *   PROXY_BRIDGE_LAB_INI  another lab.ini (default: lab.ini next to this file; network.ini is read next to it)
+ *   PROXY_BRIDGE_LAB_CONF another path for the rendered lab.conf (default: nginx/conf/lab.conf)
  *
  * Endpoints (for allowed pages; any other page gets 403 { error: "ORIGIN_NOT_ALLOWED", origin, prompt, message }):
  *   GET  /state                 { version, elevated, session, nginx, mitm, dns, consistency, flows, logs, clients }
@@ -63,6 +64,8 @@ const PORT = Number(process.env.PROXY_BRIDGE_PORT ?? 8734);
 const LAB_INI = process.env.PROXY_BRIDGE_LAB_INI ?? join(HERE, 'lab.ini');
 /** network.ini sits next to the lab.ini in use (both bridges read it). */
 const NETWORK_INI = join(dirname(LAB_INI), 'network.ini');
+/** The rendered include nginx.conf pulls in (PROXY_BRIDGE_LAB_CONF: elsewhere, for tests). */
+const LAB_CONF = process.env.PROXY_BRIDGE_LAB_CONF ?? DEFAULT_LAB_CONF;
 const ALLOWED_FILE = join(HERE, 'proxy-allowed-origins.txt');
 /** The addon's records: a GetBoundProfilePackageResponseEsipa is a few hundred kB; base64 and JSON on top. */
 const MAX_INGEST_BODY = 16 << 20;
@@ -153,7 +156,7 @@ function consistency() {
     if (dnsList.length && !dnsList.includes(bindIp)) lines.push({ text: `The emulator hands out DNS ${dnsList.join(', ')} but the responder is bound to ${bindIp} — the eUICC's queries would leave the PC; fix \`network.ini [bearer] dns\`.`, tone: 'ko' });
     if (proxyIp && proxyIp !== bindIp) lines.push({ text: `The responder would answer ${proxyIp} for the eIM FQDN but nginx listens on ${bindIp} — the eUICC's TCP channel would miss the proxy; fix \`network.ini [bearer] proxy_ip\`.`, tone: 'ko' });
   }
-  if (existsSync(DEFAULT_LAB_CONF) && !labConfIsCurrent(readFileSync(DEFAULT_LAB_CONF, 'utf8'), labText)) {
+  if (existsSync(LAB_CONF) && !labConfIsCurrent(readFileSync(LAB_CONF, 'utf8'), labText)) {
     lines.push({ text: 'lab.conf was not rendered from the current lab.ini — render it again (start-proxy.bat does, or POST /config)', tone: 'warn' });
   }
   const mitmListen = iniGet(lab, 'mitm', 'listen', '127.0.0.1:8080');
@@ -267,7 +270,7 @@ function applyConfig(values) {
   const bind = resolveBindIp(text);                 // validates, and renders below
   const conf = renderLabConf(text, bind.ip);
   writeFileSync(LAB_INI, text);
-  writeFileSync(DEFAULT_LAB_CONF, conf);
+  writeFileSync(LAB_CONF, conf);
   if (bind.source === 'auto' && existsSync(NETWORK_INI)) {
     const net = readFileSync(NETWORK_INI, 'utf8');
     const synced = syncNetworkIni(net, bind.ip);

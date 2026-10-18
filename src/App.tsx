@@ -1,12 +1,24 @@
 /**
  * esipaXplorer — the page (PLAN.md §4.4): the ESipa plane, the IP plane and
  * the APDU plane in comXplorer's look, with its interaction vocabulary. Every
- * tab stays mounted and is toggled with flex / hidden, as in card-trace.
+ * tab stays mounted and is toggled with flex / hidden, as in card-trace. The
+ * live sources come from the proxy bridge (useProxyBridge); a loaded session
+ * folder replaces them until it is closed.
  */
-import { useCallback, useState } from 'react';
-import { Radio, Shield, Braces } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { Radio, Shield, Braces, X, FolderOpen } from 'lucide-react';
+import { toBlob } from 'html-to-image';
 import { Asn1Parser } from './components/Asn1Parser';
-import { saveExportFile } from './utils/hexExporter';
+import { EsipaExchanges } from './components/EsipaExchanges';
+import { ProxyTab } from './components/ProxyTab';
+import { ActionPanel, type ExportOutcome } from './components/ActionPanel';
+import { useProxyBridge, type SessionEntry } from './live/useProxyBridge';
+import { buildSession, pickSession, type LoadedSession } from './live/sessionFolder';
+import { saveExportFile, TEXT_FILE_TYPE } from './utils/hexExporter';
+import { formatValueNotations } from './utils/asn1Notation';
+import { decodeHttpBody, serverOf, serverBookOf, SERVER_LABELS } from './utils/esipaDecode';
+import { exchangeResult, clockOf, hostOf, pathOf, roundTripMs, byteCountText } from './utils/flowModel';
+import { useSideFile } from './utils/sideFiles';
 import type { ExportDestination, ExportFileType } from './types';
 
 type TabId = 'esipa' | 'proxy' | 'asn1';
@@ -18,14 +30,48 @@ const TABS: { id: TabId; label: string; icon: typeof Radio }[] = [
   { id: 'asn1', label: 'ASN.1 parser', icon: Braces },
 ];
 
-/** The empty state of a tab, in comXplorer's words and classes. */
-function EmptyState({ icon: Icon, title, hint, pulse }: { icon: typeof Radio; title: string; hint: string; pulse?: boolean }) {
+const JSONL_FILE_TYPE: ExportFileType = { description: 'JSON lines', mimeType: 'application/jsonl', extension: '.jsonl' };
+const PNG_FILE_TYPE: ExportFileType = { description: 'PNG image', mimeType: 'image/png', extension: '.png' };
+
+/** "20260908-161205" — stamps the exports of a live session. */
+function fileStamp(date: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+}
+
+/** The bridge's sessions as a small picker, before the folder picker. */
+function SessionPicker({ sessions, error, onPick, onFolder, onClose }: { sessions: SessionEntry[]; error: string; onPick: (s: SessionEntry) => void; onFolder: () => void; onClose: () => void }) {
   return (
-    <div className="flex-1 flex items-center justify-center py-16">
-      <div className="text-center max-w-md px-6">
-        <Icon className={`w-16 h-16 mx-auto mb-4 text-[#252a3a] ${pulse ? 'animate-pulse' : ''}`} strokeWidth={1.5} />
-        <p className="text-[#5a6078] text-lg font-medium">{title}</p>
-        <p className="text-[#3a4058] text-sm mt-2">{hint}</p>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Load a session" onClick={e => e.stopPropagation()} className="w-full max-w-lg max-h-[85vh] flex flex-col bg-[#12151f] border border-[#252a3a] rounded-2xl shadow-2xl shadow-black/50">
+        <div className="flex items-center gap-3 p-5 border-b border-[#1e2230]">
+          <div className="w-10 h-10 rounded-xl bg-[#3b82f6]/10 flex items-center justify-center shrink-0">
+            <FolderOpen className="w-5 h-5 text-[#3b82f6]" />
+          </div>
+          <h2 className="min-w-0 flex-1 text-base font-bold text-[#e4e6ed] tracking-tight">Load a session</h2>
+          <button onClick={onClose} title="Close" className="p-1.5 rounded-lg text-[#6b7290] hover:text-[#c0c4d4] hover:bg-[#1a1f2e] transition-colors">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-5 overflow-y-auto space-y-3 text-sm text-[#8b92a8]">
+          {sessions.length > 0 ? (
+            <div className="space-y-1">
+              {sessions.map(s => (
+                <button key={s.stamp} onClick={() => onPick(s)} className="w-full flex items-center gap-3 px-3 py-2 rounded-lg bg-[#161a26] border border-[#252a3a] hover:border-[#3b82f6]/40 text-left transition-colors">
+                  <span className="font-mono text-[#c8ccd8]">{s.stamp}</span>
+                  <span className="text-xs text-[#6b7290]">{s.flows} record(s) · {s.dns} DNS · {s.apdus} APDU · {byteCountText(s.bytes)}</span>
+                  {s.current && <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-md border bg-[#0d2818] text-[#4ade80] border-[#1a4028]">current</span>}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-[#6b7290]">{error || 'The bridge lists no session folder yet.'}</p>
+          )}
+          <button onClick={onFolder} className="flex items-center justify-center gap-2.5 w-full py-2 px-4 bg-[#1a1f2e] hover:bg-[#222838] text-[#c0c4d4] font-medium rounded-xl border border-[#252a3a] transition-all">
+            <FolderOpen className="w-[18px] h-[18px]" />
+            Open a folder or a .jsonl…
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -33,11 +79,136 @@ function EmptyState({ icon: Icon, title, hint, pulse }: { icon: typeof Radio; ti
 
 function App() {
   const [activeTab, setActiveTab] = useState<TabId>('esipa');
+  const bridge = useProxyBridge();
+  const [session, setSession] = useState<LoadedSession | null>(null);
+  const [picker, setPicker] = useState<{ sessions: SessionEntry[]; error: string } | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const servers = useSideFile('servers.ini');
+  const book = useMemo(() => serverBookOf(servers.text), [servers.text]);
+  const esipaRef = useRef<HTMLDivElement>(null);
 
-  /** Writes an export of a tab through the save dialog (the session folder flow comes with Load session…). */
-  const saveTabFile = useCallback(async (content: string, name: string, fileType: ExportFileType): Promise<ExportDestination | null> => {
-    return saveExportFile(content, name, null, null, fileType);
-  }, []);
+  const flows = session ? session.flows : bridge.flows;
+  const sessionLabel = session?.label ?? '';
+  const proxyUp = !session && bridge.snapshot?.nginx.state === 'running' && bridge.snapshot?.mitm.state === 'running';
+  const exportBase = session ? `session_${session.label}` : `session_${fileStamp(new Date())}`;
+
+  /** Writes an export file: into the loaded session's folder when one is granted, through the save dialog otherwise. */
+  const saveFile = useCallback(async (content: string | Uint8Array, name: string, fileType: ExportFileType): Promise<ExportDestination | null> => {
+    return saveExportFile(content, name, session?.folder ?? null, null, fileType);
+  }, [session]);
+
+  const saveTabFile = useCallback((content: string, name: string, fileType: ExportFileType) => saveFile(content, name, fileType), [saveFile]);
+
+  const openPicker = async () => {
+    setLoadError('');
+    try {
+      const sessions = bridge.bridgeStatus === 'online' ? await bridge.listSessions() : [];
+      setPicker({ sessions, error: bridge.bridgeStatus === 'online' ? '' : 'The proxy bridge is not reachable: open a folder by hand.' });
+    } catch (err) {
+      setPicker({ sessions: [], error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const loadBridgeSession = async (s: SessionEntry) => {
+    setPicker(null);
+    try {
+      const flowsText = await bridge.fetchSessionFile(s.stamp, 'flows.jsonl');
+      const dns = await bridge.fetchSessionFile(s.stamp, 'dns.jsonl').catch(() => null);
+      const apdus = await bridge.fetchSessionFile(s.stamp, 'apdus.jsonl').catch(() => null);
+      setSession(buildSession(s.stamp, flowsText, null, dns, apdus));
+      setActiveTab('esipa');
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const loadFolder = async () => {
+    setPicker(null);
+    try {
+      const loaded = await pickSession();
+      if (loaded) {
+        setSession(loaded);
+        setActiveTab('esipa');
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // ---- exports (PLAN §4.4): _Flows.jsonl, _ESipa.txt (value notation), _Table.txt, _overview.png
+
+  const records = session ? session.records : flows.flatMap(x => [x.request, x.response, x.error].filter((r): r is NonNullable<typeof r> => r !== null));
+
+  const exportFlows = async (): Promise<ExportOutcome> => {
+    const name = `${exportBase}_Flows.jsonl`;
+    const text = records.map(r => JSON.stringify(r)).join('\n') + '\n';
+    return { what: '_Flows.jsonl', destination: await saveFile(text, name, JSONL_FILE_TYPE) };
+  };
+
+  const exportEsipa = async (): Promise<ExportOutcome> => {
+    const name = `${exportBase}_ESipa.txt`;
+    const parts: string[] = [];
+    for (const x of flows) {
+      const server = serverOf(hostOf(x), book);
+      for (const [record, direction, title] of [[x.request, 'sent', `Sent to the ${SERVER_LABELS[server]}`], [x.response, 'received', `Received from the ${SERVER_LABELS[server]}`]] as const) {
+        if (!record) continue;
+        let body = decodeHttpBody(record, server, direction);
+        if (body?.kind === 'truncated' && bridge.bridgeStatus === 'online') {
+          try {
+            const bytes = await bridge.fetchBody(x.flowId, direction === 'sent' ? 'request' : 'response');
+            body = decodeHttpBody({ ...record, bodyB64: btoa(String.fromCharCode(...bytes)), bodyTruncated: false }, server, direction);
+          } catch {
+            // left as truncated
+          }
+        }
+        const head = `=== ${clockOf(record.tStart ?? record.ts)}  ${title}  ${record.method ?? ''} ${record.path ?? ''}  ${body?.kind === 'asn1' ? body.pdu.rootType === 'auto' ? body.pdu.name : body.pdu.rootType : record.status === 204 ? 'HTTP 204 No Content' : body?.kind ?? 'no body'}  ${record.size} byte(s)`;
+        if (body?.kind === 'asn1') parts.push(`${head}\n${formatValueNotations(body.pdu.result.nodes)}`);
+        else if (body?.kind === 'json' || body?.kind === 'text') parts.push(`${head}\n${body.text}`);
+        else parts.push(head);
+      }
+    }
+    return { what: '_ESipa.txt', destination: await saveFile(parts.join('\n\n') + '\n', name, TEXT_FILE_TYPE) };
+  };
+
+  const exportTable = async (): Promise<ExportOutcome> => {
+    const name = `${exportBase}_Table.txt`;
+    const lines = ['Begin\tEnd\tDuration ms\tServer\tHost\tPath\tSent\tReceived\tHTTP\tResult\tBytes sent\tBytes received\tFlow'];
+    for (const x of flows) {
+      const server = serverOf(hostOf(x), book);
+      const sent = decodeHttpBody(x.request, server, 'sent');
+      const received = decodeHttpBody(x.response, server, 'received');
+      const nameOf = (b: ReturnType<typeof decodeHttpBody>) => (b?.kind === 'asn1' ? `${b.pdu.name}${b.pdu.detail ? ` (${b.pdu.detail})` : ''}` : b?.kind ?? '');
+      lines.push([clockOf(x.request?.tStart ?? x.request?.ts), clockOf(x.response?.tEnd ?? x.response?.ts ?? x.error?.ts), roundTripMs(x) ?? '', SERVER_LABELS[server], hostOf(x), pathOf(x), nameOf(sent), nameOf(received) || (x.response?.status === 204 ? '204 No Content' : ''), x.response?.status ?? x.error?.status ?? '', exchangeResult(x).text, x.request?.size ?? '', x.response?.size ?? '', x.flowId].join('\t'));
+    }
+    return { what: '_Table.txt', destination: await saveFile(lines.join('\n') + '\n', name, TEXT_FILE_TYPE) };
+  };
+
+  /** The ESipa tab, scrolled-away lines included, as a PNG (IpadOverview's pattern). */
+  const screenshot = async (): Promise<ExportOutcome> => {
+    const root = esipaRef.current;
+    const name = `${exportBase}_overview.png`;
+    if (!root) return { what: '_overview.png', destination: null, error: 'the tab is not shown' };
+    setActiveTab('esipa');
+    const inner = root.firstElementChild as HTMLElement | null;
+    const body = inner?.querySelector<HTMLElement>('.overflow-auto');
+    const styles = [root, inner, body].map(el => el?.style.cssText ?? '');
+    root.style.height = 'auto';
+    root.style.overflow = 'visible';
+    if (inner) { inner.style.height = 'auto'; inner.style.overflow = 'visible'; }
+    if (body) { body.style.flex = 'none'; body.style.overflow = 'visible'; }
+    try {
+      const width = Math.ceil(root.getBoundingClientRect().width);
+      const height = root.scrollHeight;
+      const blob = await toBlob(root, { backgroundColor: '#0b0e17', width, height, pixelRatio: Math.max(1, window.devicePixelRatio || 1), filter: el => !(el instanceof HTMLElement && el.dataset.screenshot === 'skip') });
+      if (!blob) return { what: '_overview.png', destination: null, error: 'the browser could not render the page to an image' };
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      return { what: '_overview.png', destination: await saveFile(bytes, name, PNG_FILE_TYPE) };
+    } catch (err) {
+      return { what: '_overview.png', destination: null, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      [root, inner, body].forEach((el, i) => { if (el) el.style.cssText = styles[i]; });
+    }
+  };
 
   return (
     <div className="h-screen flex flex-col bg-[#0b0e17] text-[#e4e6ed] overflow-hidden">
@@ -62,17 +233,53 @@ function App() {
         })}
       </div>
 
+      {session && (
+        <div className="flex items-center gap-3 px-4 py-1.5 bg-[#0f1320] border-b border-[#1e2230] text-xs shrink-0">
+          <FolderOpen className="w-3.5 h-3.5 text-[#3b82f6]" />
+          <span className="text-[#c8ccd8] font-medium">Session {session.label}</span>
+          <span className="text-[#6b7290]">
+            {session.flows.length} exchange(s) · {session.dnsCount} DNS query(ies) · {session.apduCount} APDU(s){session.firstAt ? ` · ${session.firstAt} → ${session.lastAt}` : ''}
+          </span>
+          <button onClick={() => setSession(null)} className="ml-auto flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border bg-[#161a26] border-[#252a3a] text-[#8b92a8] hover:text-[#c0c4d4] transition-colors">
+            <X className="w-3.5 h-3.5" />
+            Close session
+          </button>
+        </div>
+      )}
+      {loadError && (
+        <div className="px-4 py-1.5 bg-[#2a0f12] border-b border-[#452023] text-xs text-[#f87171] shrink-0 flex items-center gap-2">
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError('')} className="ml-auto"><X className="w-3.5 h-3.5" /></button>
+        </div>
+      )}
+
       <div className="flex-1 flex overflow-hidden">
-        <div className={`flex-1 min-w-0 ${activeTab === 'esipa' ? 'flex' : 'hidden'}`}>
-          <EmptyState icon={Radio} title="No ESipa exchange yet" hint="Start the proxy and connect the eUICC — the first GetEimPackageRequest appears here by itself" />
+        <div ref={esipaRef} className={`flex-1 min-w-0 ${activeTab === 'esipa' ? 'flex' : 'hidden'}`}>
+          <EsipaExchanges flows={flows} proxyUp={!!proxyUp} sessionLabel={sessionLabel} onClear={() => void bridge.clear(true)} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'proxy' ? 'flex' : 'hidden'}`}>
-          <EmptyState icon={Shield} title="The proxy is not running" hint="Start it from the panel on the right, or load a session folder" />
+          <ProxyTab bridge={bridge} sessionLabel={sessionLabel} onClearLogs={() => void bridge.clear(false)} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'asn1' ? 'flex' : 'hidden'}`}>
           <Asn1Parser onSaveFile={saveTabFile} />
         </div>
+        {/* The panel belongs to the live tabs; the ASN.1 parser works on its own input, as in comXplorer. */}
+        {activeTab !== 'asn1' && (
+          <ActionPanel
+            bridge={bridge}
+            sessionLabel={sessionLabel}
+            onLoadSession={() => void openPicker()}
+            onCloseSession={() => setSession(null)}
+            onExportFlows={exportFlows}
+            onExportEsipa={exportEsipa}
+            onExportTable={exportTable}
+            onScreenshot={screenshot}
+            hasFlows={flows.length > 0}
+          />
+        )}
       </div>
+
+      {picker && <SessionPicker sessions={picker.sessions} error={picker.error} onPick={s => void loadBridgeSession(s)} onFolder={() => void loadFolder()} onClose={() => setPicker(null)} />}
     </div>
   );
 }
