@@ -1,0 +1,140 @@
+# Local bridges
+
+A browser cannot start nginx or mitmproxy, read a session folder, tail a log
+file, answer DNS queries or drive a smart card reader by itself, so two small
+zero-dependency Node helpers run next to the web app, one per live source, so
+that a restart of one never takes the other down:
+
+- [`proxy-bridge.mjs`](#proxy-local-bridge) for the proxy side — **Start the
+  proxy** in the web app, the ESipa exchanges and the Proxy tab (port 8734);
+- `cat-bridge.mjs` for the card side — **Connect the eUICC…**, the Network and
+  APDU tabs (port 8735; milestone M3, not written yet).
+
+Both follow the contract of comXplorer's `pcsc-bridge.mjs`: they listen on
+`127.0.0.1` only, let pages served from this computer in, refuse any other
+page until it is allowed, answer `403 { error: "ORIGIN_NOT_ALLOWED", origin,
+prompt, message }` so that the page can say what to do, echo the page's origin
+in the CORS headers (with `Access-Control-Allow-Private-Network`), stream
+Server-Sent Events, carry their version in `GET /state` so that a page newer
+than a running bridge asks for a restart, and print a plain-text banner on any
+other path.
+
+## Proxy local bridge
+
+### Start the bridge
+
+```
+node local-bridge/proxy-bridge.mjs
+```
+
+or double-click `start-proxy-bridge.bat` on Windows (it does not ask for
+administrator rights — nothing here needs them; `PROXY_BRIDGE_ELEVATE=1` asks
+once for the optional `netsh` / Npcap helpers of later milestones). It listens
+on `http://127.0.0.1:8734` (`PROXY_BRIDGE_PORT` changes the port; the web app
+reads the matching `VITE_PROXY_BRIDGE_URL` at build time). It reads
+`local-bridge/lab.ini` (`PROXY_BRIDGE_LAB_INI` names another file) for the
+sessions folder, the nginx prefix whose `logs/` it tails, and the eIM
+settings it reports.
+
+In M1 the bridge does not start nginx or mitmdump: `start-proxy.bat` does, and
+when the bridge is running it asks the bridge for the session folder
+(`POST /session/new`) and points the addon at `POST /ingest`. Process control
+from the page (`/start`, `/stop`, `/nginx/*`, `/mitm/*`, `/dns/*`) comes with
+M2.
+
+### How it works
+
+- `GET /state` — the snapshot: `version` (1), `elevated`, `session { dir,
+  startedAt }`, `nginx { state, pid }` (in M1 from nginx's pid file in
+  `<prefix>/logs/`), `mitm { state, listen, upstream, sni, addonSeenAt,
+  addonSilentMs, addonState }`, `dns` (M2), `consistency` (the `ko` / `warn`
+  lines: `bind_ip` against `network.ini [bearer] dns` and `proxy_ip`, a stale
+  `lab.conf`, an addon that never reported), `flows { count, lastSeq, gaps,
+  dropped }`, `logs { count }`, `clients`.
+- `GET /events` — SSE: `retry: 2000`, a `state` event first and whenever the
+  snapshot changes, then `flow` and `log` events, each with `id: <seq>`. A
+  browser that reconnects sends `Last-Event-ID` and receives only the events
+  it missed (5 000-event backlog). A `flow` event is one record of the addon
+  (`phase` request, response or error) plus `via` (`post`, `file`,
+  `nginx-log`); the page pairs them by `flowId`. A body over 256 kB is not in
+  the event: `bodyTruncated: true` and `bodyFile` say so, and `GET /body`
+  fetches it.
+- `POST /ingest` — the addon's records (`schema: 1`). The bridge assigns the
+  `seq`, de-duplicates by `flowId` + `phase`, and never writes `flows.jsonl`:
+  the addon owns it. Any other `schema` is answered `409 SCHEMA_MISMATCH` and
+  the log says to restart mitmdump. Records without an `Origin` header are
+  let through (the addon is not a web page).
+- `GET /flows?since=<seq>` — the exchanges (paired records) with a `seq` above
+  `since`, for a page without SSE or after a long gap.
+- `GET /body?flow=<flowId>&phase=request|response` — the exact bytes of one
+  message, read back from the session's `flows.jsonl`, as
+  `application/octet-stream`.
+- `POST /session/new` — copies nginx's `esipa.json.log` and `error.log` into
+  the current session folder (as `nginx-access.json.log` and
+  `nginx-error.log`), then opens `<sessions_dir>\YYYYMMDD-HHMMSS\` and empties
+  the in-memory backlog. With `Accept: text/plain` the answer is the folder's
+  path alone (what `start-proxy.bat` reads). At start the bridge adopts the
+  newest folder (or `--session <dir>`).
+- `GET /sessions` — `[{ dir, stamp, startedAt, flows, dns, apdus, bytes,
+  current }]`, newest first, for *Load session…*.
+- `GET /sessions/<stamp>/<file>` — one file of a past session as on disk;
+  `..`, separators and absolute paths are refused with `400 BAD_REQUEST`.
+- `GET /config`, `POST /config` — `lab.ini` as `{ text, values }`; `POST` with
+  `{ section, key, value }` (or `{ values: [...] }`) edits one line, keeps the
+  comments, renders `nginx/conf/lab.conf` again and, with `bind_ip = auto`,
+  writes the address into `network.ini [bearer]`.
+- `POST /clear` — empties the in-memory backlog; the session folder is
+  untouched.
+
+The addon's `flows.jsonl` is tailed too (`fs.watchFile` every 500 ms): a
+record whose `POST /ingest` never arrived — bridge restarted, queue full — is
+read from the file and shown once; `addonSeenAt` only moves on a real POST, so
+the mitmproxy card can read "addon silent for 14 s" while the file still
+feeds the view. nginx's access log (one JSON line per request) and error log
+are tailed into `log` events; an access-log line with status 502 or 504 that
+no ingest record claims within 2 s becomes a red row of its own
+(`origin: "nginx"`: nginx could not reach mitmdump), while a 502 produced by
+mitmproxy itself arrives as the addon's `error` record.
+
+### Pages served from another site
+
+Pages served from this computer (`localhost`, `*.localhost`, `127.0.0.1`)
+may use the bridge right away. A page served from anywhere else — a deployed
+esipaXplorer, a preview — is refused until you allow it:
+
+- When such a page asks, the bridge names it in its window and asks
+  `allow https://… to use the proxy records and nginx logs of this computer?
+  [y/N]`. Type `y` and *Enter*. The answer is remembered in
+  `local-bridge/proxy-allowed-origins.txt` (one origin per line, kept out of
+  git); delete a line to refuse that page again.
+- Or start the bridge with the page's origin:
+
+  ```
+  node local-bridge/proxy-bridge.mjs --allow https://esipaxplorer.example.com
+  ```
+
+  `PROXY_BRIDGE_ORIGINS` (comma separated) does the same, and a pattern such
+  as `https://*.example.com` allows its subdomains.
+
+### Troubleshooting
+
+- **`cannot listen on 127.0.0.1:8734: EADDRINUSE`** — another proxy bridge is
+  running; close its window.
+- **"Restart the proxy bridge (older than this page)" in the web app** — the
+  bridge was started before an update of the page: close its window and start
+  it again.
+- **`ingest refused: the addon writes schema 2, this bridge reads 1`** —
+  mitmdump runs an `esipa_tap.py` newer or older than this bridge: restart
+  mitmdump (`stop-proxy.bat`, `start-proxy.bat`) after updating both.
+- **The mitmproxy card says "addon silent"** while requests flow — the addon's
+  `esipa_bridge` option does not point at this bridge (`start-proxy.bat` sets
+  it from `PROXY_BRIDGE_URL`); the records still reach the page through the
+  `flows.jsonl` tail.
+- **`ko` consistency lines at start** — `lab.ini [front] bind_ip` (or what
+  `auto` resolved) differs from `network.ini [bearer] dns` / `proxy_ip`:
+  `start-proxy.bat` or `POST /config` writes the resolved address back.
+
+## CAT local bridge
+
+Milestone M3 (`cat-bridge.mjs`, port 8735): the terminal emulator over
+`pcsc-helper.cs`. Not written yet; see PLAN.md §4.7.

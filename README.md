@@ -24,8 +24,8 @@ stays SCP03t-encrypted for the eUICC).
 
 **Milestone M0 is done** (reference capture and first live decode, without
 the eUICC and without UI code): the test PKI, the nginx front, the mitmproxy
-addon, an eIM stand-in, the manual launcher and the port check. M1 brings the
-proxy bridge and the web page.
+addon, an eIM stand-in, the manual launcher and the port check. **M1 is under
+way**: the [proxy bridge](local-bridge/README.md) is in; the web page follows.
 
 ```
 npm test                       # node --test local-bridge/*.test.mjs (lab.conf renderer, INI writer)
@@ -59,7 +59,7 @@ networks (or pre-create the two rules of PLAN.md A.8).
 | `nginx.exe` | `<Wi-Fi IP>:443` and `127.0.0.1:443` | the TLS front the eUICC talks to: TLS 1.2, the two SGP.32 ECDHE-ECDSA suites, P-256, the MITM leaf; plain HTTP/1.1 toward mitmdump; JSON access log |
 | `mitmdump.exe` | `127.0.0.1:8080` | reverse proxy toward the real eIM (SNI = eimFqdn, verified against the test CI); the `esipa_tap.py` addon records every message in the session folder's `flows.jsonl` and `flows.mitm`, the TLS key log of the eIM leg in `sslkeys.log` |
 | DNS responder (M2) | `<Wi-Fi IP>:53` | answers the eUICC's own queries for eimFqdn with the Wi-Fi IP |
-| proxy bridge (M1) / CAT bridge (M3) | `127.0.0.1:8734` / `8735` | the two local bridges the web page talks to |
+| `proxy-bridge.mjs` / CAT bridge (M3) | `127.0.0.1:8734` / `8735` | the two local bridges the web page talks to: the proxy bridge receives the addon's records, tails nginx's logs, owns the session folder and streams SSE ([details](local-bridge/README.md)) |
 | sessions | `C:\esipa-lab\sessions\YYYYMMDD-HHMMSS\` | one folder per run: `flows.jsonl`, `flows.mitm`, `sslkeys.log`, the rendered `lab.conf`, `nginx -T` |
 
 ## First run (M0, by hand)
@@ -78,9 +78,11 @@ networks (or pre-create the two rules of PLAN.md A.8).
 3. **Ports** — `tools\check-ports.bat`: who holds TCP 443 / 8080 / 8734 / 8735
    and UDP 53 (HTTP.sys, SharedAccess…), the Windows excluded port ranges, the
    adapter of the default route.
-4. **Start** — `local-bridge\start-proxy.bat`: renders `nginx\conf\lab.conf`
-   from `lab.ini`, runs `nginx -t`, opens a session folder, starts mitmdump
-   and nginx in two windows. `local-bridge\stop-proxy.bat` stops both.
+4. **Start** — `local-bridge\start-proxy-bridge.bat` first (the bridge; it
+   stays up across runs), then `local-bridge\start-proxy.bat`: renders
+   `nginx\conf\lab.conf` from `lab.ini`, runs `nginx -t`, asks the bridge
+   for a session folder, starts mitmdump (records POSTed to the bridge) and
+   nginx in two windows. `local-bridge\stop-proxy.bat` stops both.
 5. **Check the front** (PLAN.md A.7, printed by the launcher):
 
    ```

@@ -9,7 +9,8 @@ rem      the eIM leg in the session folder, flows.jsonl and flows.mitm there too
 rem   5. starts nginx in its own window.
 rem stop-proxy.bat stops both. Nothing here needs administrator rights (TCP 443 is not privileged on Windows);
 rem Windows Defender Firewall asks once when nginx first listens on the Wi-Fi address - allow it for Private networks.
-rem Set ESIPA_BRIDGE to the proxy bridge's ingest URL once it exists (default: none, flows.jsonl only).
+rem With the proxy bridge running (start-proxy-bridge.bat, http://127.0.0.1:8734 or PROXY_BRIDGE_URL) the session folder is
+rem asked from it and the addon's records are POSTed to it; without it, flows.jsonl only (ESIPA_BRIDGE overrides).
 setlocal EnableDelayedExpansion
 set "HERE=%~dp0"
 set "ROOT=%HERE%.."
@@ -39,7 +40,18 @@ echo [2/5] nginx -t
 
 echo [3/5] session folder
 for /f "usebackq delims=" %%s in (`powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"`) do set "STAMP=%%s"
-set "SESSION=%SESSIONS_DIR%\%STAMP%"
+rem When the proxy bridge runs (start-proxy-bridge.bat), it owns the session folder: ask it for a new one and send the
+rem addon's records to it. Otherwise the folder is made here and the addon only writes flows.jsonl.
+set "SESSION="
+if not defined PROXY_BRIDGE_URL set "PROXY_BRIDGE_URL=http://127.0.0.1:8734"
+for /f "usebackq delims=" %%d in (`curl.exe -s -m 3 -X POST -H "Accept: text/plain" "%PROXY_BRIDGE_URL%/session/new" 2^>nul`) do set "SESSION=%%d"
+if defined SESSION (
+  if not defined ESIPA_BRIDGE set "ESIPA_BRIDGE=%PROXY_BRIDGE_URL%/ingest"
+  echo     proxy bridge at %PROXY_BRIDGE_URL% opened it; records go to %ESIPA_BRIDGE%
+) else (
+  set "SESSION=%SESSIONS_DIR%\%STAMP%"
+  echo     no proxy bridge at %PROXY_BRIDGE_URL% - folder made here, records to flows.jsonl only
+)
 mkdir "%SESSION%" 2>nul
 if not exist "%SESSION%" (echo cannot create %SESSION% & goto :fail)
 copy /y "%ROOT%\nginx\conf\lab.conf" "%SESSION%\lab.conf" >nul
