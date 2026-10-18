@@ -16,6 +16,7 @@ import { formatDuration } from '../utils/traceTime';
 import { useSideFile } from '../utils/sideFiles';
 import { decodeHttpBody, payloadFlags, serverOf, serverBookOf, alignWorkflow, observedFromExchanges, SERVER_LABELS, type DecodedBody, type EsipaServer, type Flag, type WorkflowCheck } from '../utils/esipaDecode';
 import { exchangeResult, clockOf, roundTripMs, headerOf, frontTlsText, serverTlsText, hostOf, pathOf, byteCountText, type Exchange, type Result, type ResultTone } from '../utils/flowModel';
+import { rplmnOf, type ChannelLink } from '../utils/dnsCorrelation';
 
 const TONE_STYLES: Record<ResultTone, string> = {
   ok: 'bg-[#0d2818] text-[#4ade80] border-[#1a4028]',
@@ -91,6 +92,8 @@ export interface EsipaRow {
   received: DecodedBody | null;
   result: Result;
   flags: Flag[];
+  /** The emulator's channel behind the connection, when the CAT bridge told. */
+  link: ChannelLink | null;
   /** "GetEimPackageRequest", for the function chips and the search. */
   sentName: string;
   receivedName: string;
@@ -101,11 +104,18 @@ export interface EsipaRow {
   searchText: string;
 }
 
-function describe(x: Exchange, server: EsipaServer): EsipaRow {
+/** The emulator's channel behind an exchange, by the X-Client-Port nginx recorded (the socket's local port). */
+const linkOf = (x: Exchange, links?: Map<number, ChannelLink>) => { const port = Number(x.request?.front?.['x-client-port'] ?? x.error?.front?.['x-client-port']); return port && links ? links.get(port) ?? null : null; };
+
+function describe(x: Exchange, server: EsipaServer, links?: Map<number, ChannelLink>, expectedPlmn?: string): EsipaRow {
   const sent = decodeHttpBody(x.request, server, 'sent');
   const received = decodeHttpBody(x.response, server, 'received');
   const result = exchangeResult(x);
   const flags = payloadFlags(sent, received);
+  const link = linkOf(x, links);
+  if (link?.rewritten) flags.push({ text: 'rewritten', tone: 'warn', title: `The emulator rewrote the destination of BIP channel ${link.channelId} ([policy] destination): the eUICC asked for another address` });
+  const rplmn = sent?.kind === 'asn1' && /GetEimPackageRequest/.test(sent.pdu.name) ? rplmnOf(sent.pdu.result.nodes) : '';
+  if (rplmn) flags.push(expectedPlmn ? (rplmn === expectedPlmn ? { text: `rPLMN ${rplmn}`, tone: 'ok', title: 'rPLMN of the GetEimPackageRequest equals network.ini\'s PLMN (M3b acceptance)' } : { text: `rPLMN ${rplmn} ≠ ${expectedPlmn}`, tone: 'warn', title: 'The last registered PLMN the eUICC reports is not the one the emulator announces in PLI and Location status' }) : { text: `rPLMN ${rplmn}`, tone: 'neutral', title: 'The last registered PLMN the eUICC reports' });
   const sentName = sent?.kind === 'asn1' ? sent.pdu.name : sent?.kind === 'json' ? 'JSON' : sent?.kind === 'text' ? 'text' : sent?.kind === 'truncated' ? 'large body' : '—';
   const receivedName = received?.kind === 'asn1' ? received.pdu.name : received?.kind === 'json' ? 'JSON' : received?.kind === 'text' ? 'text' : received?.kind === 'truncated' ? 'large body' : '';
   const answerText = receivedName || (x.response?.status === 204 ? 'HTTP 204 No Content' : x.error ? (x.error.origin === 'nginx' ? `HTTP ${x.error.status} from nginx` : 'mitmproxy error') : x.response ? `HTTP ${x.response.status}` : '— waiting for the eIM');
@@ -113,7 +123,7 @@ function describe(x: Exchange, server: EsipaServer): EsipaRow {
   const end = clockOf(x.response?.tEnd ?? x.response?.ts ?? x.error?.ts);
   const detail = (b: DecodedBody | null) => (b?.kind === 'asn1' ? b.pdu.detail : '');
   return {
-    x, key: x.flowId, server, sent, received, result, flags, sentName, receivedName, answerText, begin, end,
+    x, key: x.flowId, server, sent, received, result, flags, sentName, receivedName, answerText, begin, end, link,
     durationMs: roundTripMs(x),
     searchText: [SERVER_LABELS[server], hostOf(x), pathOf(x), sentName, detail(sent), receivedName, detail(received), answerText, result.text, begin, end, `http ${x.response?.status ?? ''}`, x.error?.error, x.request?.front?.['x-tls-sni']].filter(Boolean).join(' ').toLowerCase(),
   };
@@ -161,7 +171,7 @@ function EsipaCard({ row }: { row: EsipaRow }) {
     ...(headerOf(req, 'user-agent') ? [{ label: 'User-Agent', value: headerOf(req, 'user-agent')! }] : []),
     ...(frontTlsText(req) ? [{ label: 'TLS eUICC side', value: frontTlsText(req), title: 'Leg A: what nginx negotiated with the eUICC (X-TLS-* headers)' }] : []),
     ...(serverTlsText(x) ? [{ label: 'TLS eIM side', value: serverTlsText(x), title: 'Leg B: what mitmproxy negotiated with the eIM (on the response record)' }] : []),
-    ...(req?.front?.['x-client-port'] ? [{ label: 'BIP channel', value: `client port ${req.front['x-client-port']}`, title: 'The local port of the emulator socket behind this connection (joins the APDU plane)' }] : []),
+    ...(req?.front?.['x-client-port'] ? [{ label: 'BIP channel', value: row.link ? `${row.link.channelId} · local port ${req.front['x-client-port']}${row.link.rewritten ? ` · rewritten to ${row.link.host}:${row.link.port}` : ''}` : `client port ${req.front['x-client-port']}`, title: 'The emulator channel (and the local port of its socket) behind this connection — joins the APDU plane' }] : []),
     { label: 'Origin', value: x.origin === 'pending' ? '—' : x.origin, title: 'Who produced the answer: the eIM, nginx (mitmdump unreachable) or mitmproxy (eIM unreachable or refused)' },
     { label: 'Flow', value: x.flowId.substring(0, 8), title: x.flowId, copy: true },
   ];
@@ -365,10 +375,14 @@ export interface EsipaExchangesProps {
   bypassNote?: string;
   /** The offline session loaded, for the header ('' live). */
   sessionLabel?: string;
+  /** The emulator's channels by local port (CAT bridge): the BIP channel fact and the `rewritten` pill. */
+  links?: Map<number, ChannelLink>;
+  /** network.ini's PLMN as "001-01": the rPLMN of a GetEimPackageRequest is checked against it. */
+  expectedPlmn?: string;
   onClear: () => void;
 }
 
-export function EsipaExchanges({ flows, proxyUp, bypassNote, sessionLabel, onClear }: EsipaExchangesProps) {
+export function EsipaExchanges({ flows, proxyUp, bypassNote, sessionLabel, links, expectedPlmn, onClear }: EsipaExchangesProps) {
   const servers = useSideFile('servers.ini');
   const book = useMemo(() => serverBookOf(servers.text), [servers.text]);
   const [filter, setFilter] = useState('');
@@ -382,7 +396,7 @@ export function EsipaExchanges({ flows, proxyUp, bypassNote, sessionLabel, onCle
     try { return localStorage.getItem(WORKFLOW_MODE_KEY) === 'direct' ? 'direct' : 'indirect'; } catch { return 'indirect'; }
   });
 
-  const rows = useMemo(() => flows.map(x => describe(x, serverOf(hostOf(x), book))), [flows, book]);
+  const rows = useMemo(() => flows.map(x => describe(x, serverOf(hostOf(x), book), links, expectedPlmn)), [flows, book, links, expectedPlmn]);
 
   const functions = useMemo(() => {
     const counts = new Map<string, number>();

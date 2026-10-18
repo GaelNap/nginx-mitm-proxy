@@ -31,6 +31,7 @@ interface ActionPanelProps {
   onExportTable: () => Promise<ExportOutcome | null>;
   onScreenshot: () => Promise<ExportOutcome | null>;
   onExportApdu: () => Promise<ExportOutcome | null>;
+  onExportTlsDns: () => Promise<ExportOutcome | null>;
   hasFlows: boolean;
   hasApdus: boolean;
   /** The eUICC side (M3): the CAT bridge and the reader picker. */
@@ -67,7 +68,7 @@ function SavedTo({ label, destination }: { label: string; destination: ExportDes
 
 const SECONDARY = 'flex items-center justify-center gap-2.5 w-full py-2 px-4 bg-[#1a1f2e] hover:bg-[#222838] text-[#c0c4d4] font-medium rounded-xl border border-[#252a3a] transition-all duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100';
 
-export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSession, onExportFlows, onExportEsipa, onExportTable, onExportApdu, onScreenshot, hasFlows, hasApdus, cat, onConnectEuicc, onInfo }: ActionPanelProps) {
+export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSession, onExportFlows, onExportEsipa, onExportTable, onExportApdu, onExportTlsDns, onScreenshot, hasFlows, hasApdus, cat, onConnectEuicc, onInfo }: ActionPanelProps) {
   const catStatus = describeCatState(cat);
   const catDown = cat.bridgeStatus === 'unreachable' || cat.bridgeStatus === 'refused';
   const catCommand = catBridgeCommand(cat.refusal?.origin);
@@ -238,6 +239,7 @@ export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSessio
               { what: '_ESipa.txt', fn: onExportEsipa, title: 'Every payload in ASN.1 value notation, with a header line per exchange' },
               { what: '_Table.txt', fn: onExportTable, title: 'One line per exchange: time, server, function, HTTP code, sizes' },
               { what: '_APDU.pcapng', fn: onExportApdu, title: 'The emulator\'s APDUs as GSMTAP frames — the capture Wireshark opens as GSM SIM', apdu: true },
+              { what: '_TLS_DNS.pcapng', fn: onExportTlsDns, title: 'The BIP channels as TCP and UDP frames with the real endpoints (the emulator\'s local ports, nginx, the lab responder)', apdu: true },
             ].map(e => (
               <button key={e.what} onClick={() => void run(e.what, e.fn)} disabled={(e.apdu ? !hasApdus : !hasFlows) || busy !== null} title={e.title} className="flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border transition-colors bg-[#161a26] border-[#252a3a] text-[#8b92a8] hover:text-[#c0c4d4] disabled:opacity-40 disabled:cursor-not-allowed">
                 <Download className="w-3 h-3" />

@@ -7,10 +7,11 @@
  * amber banners of the DNS correlation come with the CAT bridge (M3).
  */
 import { useMemo, useState } from 'react';
-import { Globe, Search, ChevronRight, Trash2 } from 'lucide-react';
+import { Globe, Search, ChevronRight, Trash2, AlertTriangle } from 'lucide-react';
 import { CopyButton } from './CopyButton';
 import type { DnsEvent, ProxyBridge } from '../live/useProxyBridge';
 import type { ResultTone } from '../utils/flowModel';
+import type { DnsCorrelation } from '../utils/dnsCorrelation';
 
 const TONE_STYLES: Record<ResultTone, string> = {
   ok: 'bg-[#0d2818] text-[#4ade80] border-[#1a4028]',
@@ -53,7 +54,7 @@ function rcodeTone(e: DnsEvent): ResultTone {
   return 'ko';
 }
 
-function DnsCard({ e }: { e: DnsEvent }) {
+function DnsCard({ e, chip }: { e: DnsEvent; chip?: string }) {
   return (
     <div className="bg-[#0f1320] rounded-xl border border-[#1e2230] overflow-hidden">
       <div className="px-4 py-2.5 flex flex-wrap items-center gap-2 border-b border-[#1e2230]">
@@ -72,6 +73,7 @@ function DnsCard({ e }: { e: DnsEvent }) {
           {e.upstream && <Chip label="Upstream" value={e.upstream} />}
           {e.shadow && <Chip label="Shadow" value={`${e.shadow.addresses.join(', ') || e.shadow.rcode} (${e.shadow.upstream}) — the network would have said`} accent="text-[#c4b5fd]" />}
           <Chip label="At" value={clock(e.time)} />
+          {chip && <Chip label="BIP" value={chip} accent="text-[#c4b5fd]" />}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {[['Query', e.queryHex], ['Answer', e.answerHex]].map(([title, hex]) => (
@@ -92,7 +94,7 @@ function DnsCard({ e }: { e: DnsEvent }) {
 
 const GRID = 'grid grid-cols-[22px_70px_minmax(0,1fr)_110px_90px_80px_150px]';
 
-export function DnsTab({ bridge, sessionLabel, dns: offlineDns, onClear }: { bridge: ProxyBridge; sessionLabel: string; dns?: DnsEvent[]; onClear: () => void }) {
+export function DnsTab({ bridge, sessionLabel, dns: offlineDns, correlation, onClear }: { bridge: ProxyBridge; sessionLabel: string; dns?: DnsEvent[]; correlation?: DnsCorrelation; onClear: () => void }) {
   const events = sessionLabel && offlineDns ? offlineDns : bridge.dns;
   const s = bridge.snapshot;
   const [filter, setFilter] = useState('');
@@ -127,6 +129,16 @@ export function DnsTab({ bridge, sessionLabel, dns: offlineDns, onClear }: { bri
             </span>
           )}
         </div>
+        {correlation && correlation.banners.length > 0 && (
+          <div className="space-y-1.5">
+            {correlation.banners.map(b => (
+              <div key={`${b.kind}-${b.text}`} className="flex items-start gap-2 rounded-xl border border-[#40300a] bg-[#281d0d] px-3 py-2 text-xs text-[#fbbf24]">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span><span className="font-semibold">BIP channel {b.channelId}{b.dnsSeq ? ` · DNS row ${b.dnsSeq}` : ''}</span> — {b.text}</span>
+              </div>
+            ))}
+          </div>
+        )}
         {events.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {(['local', 'forwarded'] as const).map(src => chip(!sources.size || sources.has(src), () => setSources(prev => { const n = new Set(prev); if (!n.delete(src)) n.add(src); return n; }), <>{src} <span className="opacity-60">{counts[src]}</span></>))}
@@ -177,9 +189,10 @@ export function DnsTab({ bridge, sessionLabel, dns: offlineDns, onClear }: { bri
                         <div className="px-2 py-1.5 flex items-center gap-1.5 min-w-0">
                           <Tone text={e.rcode} tone={rcodeTone(e)} />
                           {e.ttl !== null && e.ttl !== undefined && <span className="text-[11px] text-[#6b7290]">TTL {e.ttl}</span>}
+                          {correlation?.chips.get(e.seq) && <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md border bg-[#241533] text-[#c4b5fd] border-[#3b2a5a] truncate" title="The SEND DATA on the APDU plane that carried this query (same 16-bit ID)">{correlation.chips.get(e.seq)!.text}</span>}
                         </div>
                       </div>
-                      {open && <div className="px-3 pb-3 pt-1 bg-[#0b0e17]/60"><DnsCard e={e} /></div>}
+                      {open && <div className="px-3 pb-3 pt-1 bg-[#0b0e17]/60"><DnsCard e={e} chip={correlation?.chips.get(e.seq)?.text} /></div>}
                     </div>
                   );
                 })}

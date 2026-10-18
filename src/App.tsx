@@ -16,6 +16,8 @@ import { NetworkTab } from './components/NetworkTab';
 import { ApduTab } from './components/ApduTab';
 import { PcscReaderPicker } from './pcsc/PcscReaderPicker';
 import { useCatBridge } from './live/useCatBridge';
+import { correlateDns, channelLinks } from './utils/dnsCorrelation';
+import { buildTlsDnsFrames } from './utils/tlsDnsExport';
 import { ActionPanel, type ExportOutcome } from './components/ActionPanel';
 import { useProxyBridge, type SessionEntry } from './live/useProxyBridge';
 import { buildSession, pickSession, SESSION_SIDE_FILES, type LoadedSession, type SessionTexts } from './live/sessionFolder';
@@ -99,6 +101,15 @@ function App() {
   const esipaRef = useRef<HTMLDivElement>(null);
 
   const flows = session ? session.flows : bridge.flows;
+  // M3b: the links between the planes — the emulator's channels by local port, the DNS-ID correlation and its banners.
+  const catEvents = session ? session.catEvents : cat.events;
+  const apduItems = session ? session.items : cat.items;
+  const dnsEvents = session ? session.dns : bridge.dns;
+  const links = useMemo(() => channelLinks(catEvents), [catEvents]);
+  const catSettings = cat.snapshot?.settings;
+  const expectedPlmn = catSettings ? `${catSettings.plmn.mcc}-${catSettings.plmn.mnc}` : undefined;
+  const correlation = useMemo(() => correlateDns(apduItems, dnsEvents, { dnsHandedOut: catSettings?.dns ?? [bridge.snapshot?.lab?.bindIp ?? '192.168.1.10'], proxyIp: catSettings?.proxyIp ?? bridge.snapshot?.lab?.bindIp ?? '192.168.1.10', fqdn: bridge.snapshot?.lab?.fqdn ?? 'eim.test.example' }), [apduItems, dnsEvents, catSettings, bridge.snapshot?.lab]);
+  const bypassNote = correlation.banners.length ? `${correlation.banners[correlation.banners.length - 1].text.split(' — ')[0]} — see the DNS tab` : undefined;
   const sessionLabel = session?.label ?? '';
   const proxyUp = !session && bridge.snapshot?.nginx.state === 'running' && bridge.snapshot?.mitm.state === 'running';
   const exportBase = session ? `session_${session.label}` : `session_${fileStamp(new Date())}`;
@@ -207,6 +218,14 @@ function App() {
     return { what: '_APDU.pcapng', destination: await saveFile(buildPcapng(frames), `${exportBase}_APDU.pcapng`, PCAPNG_FILE_TYPE) };
   };
 
+  /** _TLS_DNS.pcapng: the BIP plane as TCP / UDP frames with the real endpoints (the emulator's local ports, nginx, the responder). */
+  const exportTlsDns = async (): Promise<ExportOutcome> => {
+    const { frames, tls, dns } = buildTlsDnsFrames(apduItems, { clientIp: catSettings?.localIp ?? '192.168.1.10', dnsServerIp: catSettings?.dns[0] ?? '192.168.1.10', events: catEvents });
+    if (!frames.length) return { what: '_TLS_DNS.pcapng', destination: null, error: 'no TLS record or DNS packet on the BIP channels' };
+    const destination = await saveFile(buildPcapng(frames), `${exportBase}_TLS_DNS.pcapng`, PCAPNG_FILE_TYPE);
+    return { what: `_TLS_DNS.pcapng`, destination: destination ? { ...destination, fileName: `${destination.fileName} (${tls} TLS record(s), ${dns} DNS packet(s))` } : null };
+  };
+
   /** The ESipa tab, scrolled-away lines included, as a PNG (IpadOverview's pattern). */
   const screenshot = async (): Promise<ExportOutcome> => {
     const root = esipaRef.current;
@@ -279,7 +298,7 @@ function App() {
 
       <div className="flex-1 flex overflow-hidden">
         <div ref={esipaRef} className={`flex-1 min-w-0 ${activeTab === 'esipa' ? 'flex' : 'hidden'}`}>
-          <EsipaExchanges flows={flows} proxyUp={!!proxyUp} sessionLabel={sessionLabel} onClear={() => void bridge.clear(true)} />
+          <EsipaExchanges flows={flows} proxyUp={!!proxyUp} sessionLabel={sessionLabel} links={links} expectedPlmn={expectedPlmn} bypassNote={bypassNote} onClear={() => void bridge.clear(true)} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'proxy' ? 'flex' : 'hidden'}`}>
           <ProxyTab bridge={bridge} sessionLabel={sessionLabel} session={session} flows={flows} onClearLogs={() => void bridge.clear(false)} />
@@ -288,7 +307,7 @@ function App() {
           <Asn1Parser onSaveFile={saveTabFile} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'dns' ? 'flex' : 'hidden'}`}>
-          <DnsTab bridge={bridge} sessionLabel={sessionLabel} dns={session?.dns} onClear={() => void bridge.clear(false)} />
+          <DnsTab bridge={bridge} sessionLabel={sessionLabel} dns={session?.dns} correlation={correlation} onClear={() => void bridge.clear(false)} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'network' ? 'flex' : 'hidden'}`}>
           <NetworkTab cat={cat} sessionLabel={sessionLabel} events={session?.catEvents} onClear={() => void cat.clear(false)} />
@@ -307,6 +326,7 @@ function App() {
             onExportEsipa={exportEsipa}
             onExportTable={exportTable}
             onExportApdu={exportApdu}
+            onExportTlsDns={exportTlsDns}
             onScreenshot={screenshot}
             hasFlows={flows.length > 0}
             hasApdus={(session ? session.items : cat.items).length > 0}
