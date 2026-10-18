@@ -6,6 +6,7 @@
  */
 import { pairRecords, type Exchange, type FlowRecord } from '../utils/flowModel';
 import type { DnsEvent } from './useProxyBridge';
+import { parseAccessLine, parseNginxErrorLine, type AccessLine, type NginxErrorLine } from '../utils/connectionModel';
 
 export interface LoadedSession {
   /** "20261018-101500", or the picked file's name. */
@@ -21,7 +22,19 @@ export interface LoadedSession {
   apduCount: number;
   /** The queries of dns.jsonl, numbered in file order. */
   dns: DnsEvent[];
+  /** nginx-access.json.log and nginx-error.log, copied into the folder at the session's end (TLS & HTTP list). */
+  access: AccessLine[];
+  nginxErrors: NginxErrorLine[];
 }
+
+export interface SessionTexts {
+  dns?: string | null;
+  apdus?: string | null;
+  access?: string | null;
+  nginxError?: string | null;
+}
+
+const parseLines = <T>(text: string | null | undefined, parse: (line: string) => T | null): T[] => (text ? text.split(/\r?\n/).map(parse).filter((x): x is T => x !== null) : []);
 
 /** flows.jsonl text → records (a half-written last line or a foreign line is skipped). */
 export function parseFlowsJsonl(text: string): FlowRecord[] {
@@ -63,7 +76,7 @@ const clock = (seconds: number | undefined) => {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
 };
 
-export function buildSession(label: string, flowsText: string, folder: FileSystemDirectoryHandle | null, dnsText: string | null = null, apduText: string | null = null): LoadedSession {
+export function buildSession(label: string, flowsText: string, folder: FileSystemDirectoryHandle | null, texts: SessionTexts = {}): LoadedSession {
   const records = parseFlowsJsonl(flowsText);
   const flows = pairRecords(records);
   return {
@@ -73,11 +86,16 @@ export function buildSession(label: string, flowsText: string, folder: FileSyste
     records,
     firstAt: clock(records[0]?.ts),
     lastAt: clock(records[records.length - 1]?.ts),
-    dnsCount: countLines(dnsText),
-    apduCount: countLines(apduText),
-    dns: parseDnsJsonl(dnsText),
+    dnsCount: countLines(texts.dns ?? null),
+    apduCount: countLines(texts.apdus ?? null),
+    dns: parseDnsJsonl(texts.dns ?? null),
+    access: parseLines(texts.access, parseAccessLine),
+    nginxErrors: parseLines(texts.nginxError, parseNginxErrorLine),
   };
 }
+
+/** The side files of a session folder, by the names PLAN §4.3 / session-folder.mjs give them. */
+export const SESSION_SIDE_FILES: Record<keyof SessionTexts, string> = { dns: 'dns.jsonl', apdus: 'apdus.jsonl', access: 'nginx-access.json.log', nginxError: 'nginx-error.log' };
 
 async function readFileIn(dir: FileSystemDirectoryHandle, name: string): Promise<string | null> {
   try {
@@ -95,7 +113,9 @@ export async function pickSession(): Promise<LoadedSession | null> {
       const dir = await (window as Window).showDirectoryPicker({ id: 'esipa-sessions', mode: 'readwrite' });
       const flows = await readFileIn(dir, 'flows.jsonl');
       if (flows === null) throw new Error(`${dir.name} holds no flows.jsonl`);
-      return buildSession(dir.name, flows, dir, await readFileIn(dir, 'dns.jsonl'), await readFileIn(dir, 'apdus.jsonl'));
+      const texts: SessionTexts = {};
+      for (const [key, name] of Object.entries(SESSION_SIDE_FILES) as [keyof SessionTexts, string][]) texts[key] = await readFileIn(dir, name);
+      return buildSession(dir.name, flows, dir, texts);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return null;
       throw err;

@@ -61,16 +61,36 @@ card-trace's files, listed with their SHA-256 and the few recorded edits in
   reads "HTTP 204 · notification acknowledged"; a 502 is blamed on nginx
   (mitmdump unreachable) or on mitmproxy (eIM unreachable) by the bridge.
 - **Proxy** — the nginx card (*Test config*, *Start / Stop nginx*, *Reload*,
-  *Debug handshake*, *Show effective config*, the port hints), the mitmproxy
-  card (*Start / Stop mitmdump*, restarts, the exit reason), the DNS responder
-  card, the consistency lines, and the log viewer (NGINX, MITM, DNS, BRIDGE
-  badges) tailing nginx's access and error logs and mitmdump's console live.
+  *Debug handshake*, *Show effective config*, the port hints, the served
+  chain checked by tone pills: "SAN matches eim.test.example", "EKU
+  serverAuth", "no certificatePolicies", "notBefore in the past", "chains to
+  Test CI"), the mitmproxy card (*Start / Stop mitmdump*, restarts, the exit
+  reason), the DNS responder card, the consistency lines, the **Wireshark**
+  card (the three filters of `wireshark/esipa-lab-profile/` with the lab's
+  addresses and the session's `sslkeys.log` path, each with a copy button),
+  the **TLS & HTTP** list — one card per TCP connection to nginx: leg A from
+  the access log (protocol, cipher, curve, sigalg, SNI, offered suites and
+  curves, session reused, bytes, keep-alive), leg B from the addon (peer,
+  SNI sent, protocol, cipher, ALPN), the MITM chain and the real eIM chain
+  decoded side by side (PKIX tree on demand), the headers of every message
+  with `client → server` / `server → client` badges, and a red `TLS` flag
+  quoting nginx's error line when a handshake failed — and the log viewer
+  (NGINX, MITM, DNS, BRIDGE badges) tailing nginx's access and error logs
+  and mitmdump's console live. A loaded session shows the same list from the
+  `nginx-access.json.log` and `nginx-error.log` copied into its folder.
 - **ASN.1 parser** — card-trace's tab against the same registry.
 - **DNS** — every query the lab responder answered: type, name → answer,
   time, source (`local` for the eimFqdn, `forwarded` for the rest), round
   trip, rcode and TTL, with the shadow answer the network would have given;
   unfolded: the client, the 16-bit ID, the flags, the upstream, the query and
   answer bytes.
+- **Lab setup** (the `Info` chip at the bottom of the panel) — *Install*
+  (versions and where they come from), *Ports* (the bridge's live port check
+  and the `Get-NetTCPConnection` / `netsh` / `Resolve-DnsName` lines),
+  *Start* (the launchers and the `node` commands), *Check the front* (the
+  s_client and curl one-liners of PLAN A.7 rendered with this lab's
+  addresses and paths) and *Wireshark* (the three filters), every command
+  with a copy button.
 - The panel: *Start the proxy* / *Stop the proxy* (the bridge renders
   `lab.conf`, runs `nginx -t`, opens a session folder, starts mitmdump then
   nginx; a failure shows the `nginx -t` output or the port holder in a card),

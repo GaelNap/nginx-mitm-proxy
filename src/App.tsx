@@ -14,7 +14,8 @@ import { ProxyTab } from './components/ProxyTab';
 import { DnsTab } from './components/DnsTab';
 import { ActionPanel, type ExportOutcome } from './components/ActionPanel';
 import { useProxyBridge, type SessionEntry } from './live/useProxyBridge';
-import { buildSession, pickSession, type LoadedSession } from './live/sessionFolder';
+import { buildSession, pickSession, SESSION_SIDE_FILES, type LoadedSession, type SessionTexts } from './live/sessionFolder';
+import { LabSetupDialog } from './components/LabSetupDialog';
 import { saveExportFile, TEXT_FILE_TYPE } from './utils/hexExporter';
 import { formatValueNotations } from './utils/asn1Notation';
 import { decodeHttpBody, serverOf, serverBookOf, SERVER_LABELS } from './utils/esipaDecode';
@@ -85,6 +86,7 @@ function App() {
   const [session, setSession] = useState<LoadedSession | null>(null);
   const [picker, setPicker] = useState<{ sessions: SessionEntry[]; error: string } | null>(null);
   const [loadError, setLoadError] = useState('');
+  const [labSetup, setLabSetup] = useState(false);
   const servers = useSideFile('servers.ini');
   const book = useMemo(() => serverBookOf(servers.text), [servers.text]);
   const esipaRef = useRef<HTMLDivElement>(null);
@@ -115,9 +117,9 @@ function App() {
     setPicker(null);
     try {
       const flowsText = await bridge.fetchSessionFile(s.stamp, 'flows.jsonl');
-      const dns = await bridge.fetchSessionFile(s.stamp, 'dns.jsonl').catch(() => null);
-      const apdus = await bridge.fetchSessionFile(s.stamp, 'apdus.jsonl').catch(() => null);
-      setSession(buildSession(s.stamp, flowsText, null, dns, apdus));
+      const texts: SessionTexts = {};
+      for (const [key, name] of Object.entries(SESSION_SIDE_FILES) as [keyof SessionTexts, string][]) texts[key] = await bridge.fetchSessionFile(s.stamp, name).catch(() => null);
+      setSession(buildSession(s.stamp, flowsText, null, texts));
       setActiveTab('esipa');
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -260,7 +262,7 @@ function App() {
           <EsipaExchanges flows={flows} proxyUp={!!proxyUp} sessionLabel={sessionLabel} onClear={() => void bridge.clear(true)} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'proxy' ? 'flex' : 'hidden'}`}>
-          <ProxyTab bridge={bridge} sessionLabel={sessionLabel} onClearLogs={() => void bridge.clear(false)} />
+          <ProxyTab bridge={bridge} sessionLabel={sessionLabel} session={session} flows={flows} onClearLogs={() => void bridge.clear(false)} />
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'asn1' ? 'flex' : 'hidden'}`}>
           <Asn1Parser onSaveFile={saveTabFile} />
@@ -280,10 +282,12 @@ function App() {
             onExportTable={exportTable}
             onScreenshot={screenshot}
             hasFlows={flows.length > 0}
+            onInfo={() => setLabSetup(true)}
           />
         )}
       </div>
 
+      {labSetup && <LabSetupDialog bridge={bridge} onClose={() => setLabSetup(false)} />}
       {picker && <SessionPicker sessions={picker.sessions} error={picker.error} onPick={s => void loadBridgeSession(s)} onFolder={() => void loadFolder()} onClose={() => setPicker(null)} />}
     </div>
   );

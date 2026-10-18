@@ -1,13 +1,21 @@
 /**
- * The Proxy tab (PLAN.md §4.4) in its M1 form: the nginx, mitmproxy and DNS
- * responder cards with their state dots, the consistency status lines, and a
- * LiveTraceViewer-style log viewer with NGINX, MITM, DNS and BRIDGE badges.
- * The TLS & HTTP list, the Wireshark card and the buttons that drive nginx
- * come with M2.
+ * The Proxy tab (PLAN.md §4.4): the nginx, mitmproxy and DNS responder
+ * cards with their state dots and the buttons that drive them, the
+ * consistency status lines, the Wireshark card (the three filters and the
+ * key log of the session), the TLS & HTTP list (one card per TCP connection)
+ * and a LiveTraceViewer-style log viewer with NGINX, MITM, DNS and BRIDGE
+ * badges.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Shield, Server, Globe, Trash2, ArrowDownToLine, FlaskConical, RefreshCw, Bug, FileCode2, Play, Square, X } from 'lucide-react';
+import { Shield, Server, Globe, Trash2, ArrowDownToLine, FlaskConical, RefreshCw, Bug, FileCode2, Play, Square, X, Activity, ChevronRight } from 'lucide-react';
 import { CopyButton } from './CopyButton';
+import { TlsHttpList } from './TlsHttpList';
+import { LAB_DEFAULTS } from '../utils/labSetup';
+import { wiresharkFilters } from '../utils/wiresharkFilters';
+import { parseAccessLine, parseNginxErrorLine, buildConnections } from '../utils/connectionModel';
+import { summarizeCertificate, checkLeaf, base64ToBytes, type CertCheck } from '../utils/x509Summary';
+import type { Exchange } from '../utils/flowModel';
+import type { LoadedSession } from '../live/sessionFolder';
 import type { ProxyBridge, LogLine } from '../live/useProxyBridge';
 
 const BADGES: Record<string, { label: string; className: string }> = {
@@ -33,6 +41,39 @@ function accessLine(line: string): string {
   } catch {
     return line;
   }
+}
+
+const TONE_STYLES: Record<CertCheck['tone'], string> = {
+  ok: 'bg-[#0d2818] text-[#4ade80] border-[#1a4028]',
+  ko: 'bg-[#2a0f12] text-[#f87171] border-[#452023]',
+  warn: 'bg-[#281d0d] text-[#fbbf24] border-[#40300a]',
+  neutral: 'bg-[#161a26] text-[#8b92a8] border-[#252a3a]',
+};
+
+/** The served chain's leaf checked by tone pills (PLAN §4.1 nginx card): SAN, EKU, policies, validity, issuer. */
+function ServedChainPills({ chainB64, ciRootB64, fqdn, file }: { chainB64: string[]; ciRootB64: string[]; fqdn: string; file: string | null }) {
+  const checks = useMemo(() => {
+    if (!chainB64[0]) return null;
+    const leaf = summarizeCertificate(base64ToBytes(chainB64[0]));
+    const anchor = chainB64.length > 1 ? summarizeCertificate(base64ToBytes(chainB64[chainB64.length - 1])) : ciRootB64[0] ? summarizeCertificate(base64ToBytes(ciRootB64[0])) : null;
+    const out = checkLeaf(leaf, fqdn, anchor);
+    if (chainB64.length > 1 && anchor && ciRootB64[0]) {
+      const ci = summarizeCertificate(base64ToBytes(ciRootB64[0]));
+      out.push(anchor.issuer === ci.subject || (!!anchor.authorityKeyIdHex && anchor.authorityKeyIdHex === ci.subjectKeyIdHex) ? { text: `chains to ${ci.subjectCn || 'ci-root.pem'}`, tone: 'ok' } : { text: `${anchor.subjectCn} is not issued by ${ci.subjectCn || 'ci-root.pem'}`, tone: 'ko' });
+    } else if (anchor) {
+      out[out.length - 1] = out[out.length - 1].tone === 'ok' ? { text: `chains to ${anchor.subjectCn || 'ci-root.pem'}`, tone: 'ok', title: out[out.length - 1].title } : out[out.length - 1];
+    }
+    return out;
+  }, [chainB64, ciRootB64, fqdn]);
+  if (!checks) return <p className="text-xs text-[#4a5068] mt-2">served chain: {file ?? 'unknown'} — not found (run pki\\make-test-pki.bat)</p>;
+  return (
+    <div className="mt-2">
+      <div className="text-[11px] text-[#6b7290] mb-1">served chain · {chainB64.length} certificate(s){file ? ` · ${file.split('/').pop()}` : ''}</div>
+      <div className="flex flex-wrap gap-1">
+        {checks.map(c => <span key={c.text} className={`inline-block max-w-full truncate text-[11px] font-semibold px-2 py-0.5 rounded-md border ${TONE_STYLES[c.tone]}`} title={c.title ?? c.text}>{c.text}</span>)}
+      </div>
+    </div>
+  );
 }
 
 const SMALL_BUTTON = 'flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border transition-colors bg-[#161a26] border-[#252a3a] text-[#8b92a8] hover:text-[#c0c4d4] disabled:opacity-40 disabled:cursor-not-allowed';
@@ -79,8 +120,18 @@ function CommandBox({ title, text, onClose }: { title: string; text: string; onC
   );
 }
 
-export function ProxyTab({ bridge, sessionLabel, onClearLogs }: { bridge: ProxyBridge; sessionLabel: string; onClearLogs: () => void }) {
+export function ProxyTab({ bridge, sessionLabel, session, flows, onClearLogs }: { bridge: ProxyBridge; sessionLabel: string; session: LoadedSession | null; flows: Exchange[]; onClearLogs: () => void }) {
   const s = bridge.snapshot;
+  const lab = s?.lab ?? LAB_DEFAULTS;
+  const [wiresharkOpen, setWiresharkOpen] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t); }, []);
+  const bridgeLogs = bridge.logs;
+  const accessLines = useMemo(() => (session ? session.access : bridgeLogs.filter(l => l.source === 'nginx-access').map(l => parseAccessLine(l.line)).filter((a): a is NonNullable<typeof a> => a !== null)), [session, bridgeLogs]);
+  const errorLines = useMemo(() => (session ? session.nginxErrors : bridgeLogs.filter(l => l.source === 'nginx-error').map(l => parseNginxErrorLine(l.line)).filter((e): e is NonNullable<typeof e> => e !== null)), [session, bridgeLogs]);
+  const sessionStart = session ? 0 : s?.session.startedAt ?? 0;
+  const connections = useMemo(() => buildConnections(flows, accessLines, errorLines, lab.keepaliveS, session ? null : now, sessionStart), [flows, accessLines, errorLines, lab.keepaliveS, session, now, sessionStart]);
+  const wireshark = useMemo(() => wiresharkFilters(lab, flows, s?.session.dir ?? null), [lab, flows, s?.session.dir]);
   const [follow, setFollow] = useState(true);
   const [sources, setSources] = useState<Set<string>>(new Set());
   const [command, setCommand] = useState<{ title: string; text: string } | null>(null);
@@ -156,6 +207,7 @@ export function ProxyTab({ bridge, sessionLabel, onClearLogs }: { bridge: ProxyB
               </>
             )}
           >
+            {s?.lab && <ServedChainPills chainB64={lab.servedChainB64} ciRootB64={lab.ciRootB64} fqdn={lab.fqdn} file={lab.servedChainFile} />}
             {command && /^nginx/.test(command.title) || command?.title.startsWith('Debug') ? <CommandBox title={command!.title} text={command!.text} onClose={() => setCommand(null)} /> : null}
           </Card>
           <Card
@@ -192,6 +244,29 @@ export function ProxyTab({ bridge, sessionLabel, onClearLogs }: { bridge: ProxyB
             ))}
           </div>
         )}
+        <div className="bg-[#0f1320] rounded-xl border border-[#1e2230] px-4 py-3">
+          <button onClick={() => setWiresharkOpen(o => !o)} className="w-full flex items-center gap-2 text-left">
+            <ChevronRight className={`w-3.5 h-3.5 text-[#6b7290] transition-transform ${wiresharkOpen ? 'rotate-90' : ''}`} />
+            <Activity className="w-4 h-4 text-[#3b82f6]" />
+            <span className="text-sm font-semibold text-[#e4e6ed]">Wireshark</span>
+            <span className="text-xs text-[#6b7290] truncate">three captures per session — loopback {wireshark[0].text} · loopback {wireshark[1].text} · Wi-Fi {wireshark[2].text} · key log {s?.session.dir ? 'in the session folder' : sessionLabel ? `in sessions/${sessionLabel}` : 'written at the next start'}</span>
+          </button>
+          {wiresharkOpen && (
+            <div className="mt-3 space-y-2">
+              <p className="text-xs text-[#8b92a8]">Wireshark 4.6.x with Npcap (no legacy loopback adapter): the <span className="font-mono text-[11px] text-[#c8ccd8]">sgp32</span> dissector decodes the loopback capture; leg B decrypts with the session's key log; leg A (eUICC → nginx) stays opaque — its content is the loopback capture. Profile: <span className="font-mono text-[11px] text-[#c8ccd8]">wireshark/esipa-lab-profile/</span> → <span className="font-mono text-[11px] text-[#c8ccd8]">%APPDATA%\Wireshark\profiles\esipa-lab\</span>.</p>
+              {wireshark.map(f => (
+                <div key={f.note} className="bg-[#0b0e17] rounded-lg border border-[#252a3a]">
+                  <div className="px-2.5 pt-1.5 text-[11px] text-[#6b7290]">{f.note}</div>
+                  <div className="flex items-start gap-2 px-2.5 py-1.5">
+                    <pre className="flex-1 min-w-0 text-[11px] font-mono text-[#c8ccd8] whitespace-pre-wrap break-all">{f.text}</pre>
+                    <CopyButton text={f.text} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <TlsHttpList connections={connections} fqdn={lab.fqdn} servedChainB64={lab.servedChainB64} servedChainFile={lab.servedChainFile} ciRootB64={lab.ciRootB64} keepaliveS={lab.keepaliveS} now={session ? null : now} />
       </div>
 
       <div className="px-4 py-2 flex flex-wrap items-center gap-2 border-b border-[#1e2230]">
