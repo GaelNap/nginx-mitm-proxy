@@ -59,7 +59,7 @@ export interface ProxySnapshot {
   session: { dir: string | null; startedAt: number | null };
   nginx: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; source?: string; pid: number | null; listen: string[]; test: { ok: boolean; output: string; at?: number } | null; error?: string; stderrTail?: string[]; hints?: Hint[]; debug?: boolean };
   mitm: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; source?: string; pid: number | null; listen: string; upstream: string; sni: string; addonSeenAt: number | null; addonSilentMs: number | null; addonState: 'never' | 'ok' | 'silent'; restarts?: number; lastExit?: { code: number | null; signal: string | null; at: number } | null; error?: string; stderrTail?: string[]; restart?: string; args?: string[]; hints?: Hint[] };
-  dns: { state: string; bind: string | null; answers: number; upstream: string | null; shadow: boolean; tcp: boolean; queries: number; note?: string };
+  dns: { mode?: string; state: 'off' | 'running' | 'failed'; bind: string | null; port?: number; fqdn?: string; answers: string | null; upstream: string | null; upstreamInfo?: string; shadow: boolean; tcp: boolean; queries: number; counts?: { queries: number; local: number; forwarded: number; shadow: number; servfail: number }; error?: string; hints?: Hint[]; note?: string };
   consistency: { text: string; tone: 'ok' | 'ko' | 'warn' }[];
   /** The port self-check of §4.3: who holds 443 / 8080 / 53 / the bridge ports, the excluded ranges. */
   hints?: Hint[];
@@ -75,6 +75,27 @@ export interface Hint {
   proto: 'tcp' | 'udp';
   tone: 'ko' | 'warn';
   text: string;
+}
+
+/** One query answered by the lab responder (SSE `dns` event, dns.jsonl), PLAN §4.6. */
+export interface DnsEvent {
+  seq: number;
+  id: number;
+  time: number;
+  from: string;
+  dnsId: number | null;
+  qname: string;
+  qtype: string;
+  answer: string;
+  source: 'local' | 'forwarded' | 'shadow';
+  upstream?: string;
+  rcode: string;
+  ttl?: number | null;
+  flags?: string;
+  ms: number;
+  queryHex: string;
+  answerHex: string;
+  shadow?: { rcode: string; addresses: string[]; ttl: number | null; upstream: string; answerHex: string };
 }
 
 export type LogSource = 'nginx-access' | 'nginx-error' | 'mitm' | 'dns' | 'bridge' | string;
@@ -101,6 +122,7 @@ export interface ProxyBridge {
   /** Exchanges in order of first appearance. */
   flows: Exchange[];
   logs: LogLine[];
+  dns: DnsEvent[];
   /** Events of a kind this page does not know, counted so that the page can say "update the page". */
   unknownEvents: number;
   lastSeq: number;
@@ -189,9 +211,9 @@ export function describeProxyState(b: Pick<ProxyBridge, 'bridgeStatus' | 'snapsh
   const ko = s.consistency.find(c => c.tone === 'ko');
   const nginx = s.nginx.state === 'running' ? `nginx :${s.nginx.listen[0]?.split(':').pop() ?? '443'} up` : s.nginx.state === 'failed' ? 'nginx failed' : 'nginx off';
   const mitm = s.mitm.state === 'running' ? `mitmdump :${s.mitm.listen.split(':').pop()} up` : s.mitm.state === 'failed' ? 'mitmdump failed' : s.mitm.state === 'starting' ? 'mitmdump starting' : s.mitm.state === 'unknown' ? (s.mitm.addonState === 'silent' ? 'mitmdump addon silent' : 'mitmdump not reported') : 'mitmdump off';
-  const dns = s.dns.state === 'running' && s.dns.bind ? ` · DNS ${s.dns.bind}` : '';
+  const dns = s.dns.state === 'running' && s.dns.bind ? ` · DNS ${s.dns.bind}` : s.dns.state === 'failed' ? ' · DNS failed' : '';
   const text = `${nginx} · ${mitm}${dns} · ${b.flows.length} exchange(s)`;
-  if (ko) return { text, tone: 'ko' };
+  if (ko || s.dns.state === 'failed') return { text, tone: 'ko' };
   if (s.nginx.state === 'running' && s.mitm.state === 'running') return { text, tone: 'ok' };
   // M1: mitmdump's liveness is only known through its addon; a quiet addon is not a failure.
   if (s.nginx.state === 'running' && s.mitm.state === 'unknown' && s.mitm.addonState !== 'never') return { text, tone: 'ok' };
@@ -205,18 +227,28 @@ export function useProxyBridge(active = true): ProxyBridge {
   const [snapshot, setSnapshot] = useState<ProxySnapshot | null>(null);
   const [flowMap, setFlowMap] = useState<Map<string, Exchange>>(new Map());
   const [logs, setLogs] = useState<LogLine[]>([]);
+  const [dns, setDns] = useState<DnsEvent[]>([]);
   const [unknownEvents, setUnknownEvents] = useState(0);
   const lastSeqRef = useRef(0);
   const pendingFlows = useRef<{ record: FlowRecord; seq: number }[]>([]);
   const pendingLogs = useRef<LogLine[]>([]);
+  const pendingDns = useRef<DnsEvent[]>([]);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flush = useCallback(() => {
     flushTimer.current = null;
     const flows = pendingFlows.current;
     const lines = pendingLogs.current;
+    const queries = pendingDns.current;
     pendingFlows.current = [];
     pendingLogs.current = [];
+    pendingDns.current = [];
+    if (queries.length) {
+      setDns(prev => {
+        const next = [...prev, ...queries];
+        return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next;
+      });
+    }
     if (flows.length) {
       setFlowMap(prev => {
         let next = prev;
@@ -292,12 +324,20 @@ export function useProxyBridge(active = true): ProxyBridge {
         pendingLogs.current.push({ seq, ...data });
         scheduleFlush();
       });
-      // Kinds this page does not know (a newer bridge): counted, not misread.
       es.addEventListener('dns', event => {
         const e = event as MessageEvent;
-        lastSeqRef.current = Math.max(lastSeqRef.current, Number(e.lastEventId) || 0);
-        setUnknownEvents(n => n + 1);
+        const seq = Number(e.lastEventId) || lastSeqRef.current + 1;
+        lastSeqRef.current = Math.max(lastSeqRef.current, seq);
+        pendingDns.current.push({ seq, ...(JSON.parse(e.data) as Omit<DnsEvent, 'seq'>) });
+        scheduleFlush();
       });
+      // Kinds this page does not know (a newer bridge): counted, not misread.
+      for (const kind of ['apdu', 'cat']) {
+        es.addEventListener(kind, event => {
+          lastSeqRef.current = Math.max(lastSeqRef.current, Number((event as MessageEvent).lastEventId) || 0);
+          setUnknownEvents(n => n + 1);
+        });
+      }
       es.onerror = () => {
         es.close();
         if (stopped || source !== es) return;
@@ -321,8 +361,10 @@ export function useProxyBridge(active = true): ProxyBridge {
   const clear = useCallback(async (remote = false) => {
     pendingFlows.current = [];
     pendingLogs.current = [];
+    pendingDns.current = [];
     setFlowMap(new Map());
     setLogs([]);
+    setDns([]);
     setUnknownEvents(0);
     if (remote) await postJson('/clear', {}).catch(() => undefined);
   }, []);
@@ -373,5 +415,5 @@ export function useProxyBridge(active = true): ProxyBridge {
     })();
   }, [bridgeStatus, snapshot]);
 
-  return { bridgeUrl: BRIDGE_URL, bridgeStatus, refusal, snapshot, bridgeOutdated, flows, logs, unknownEvents, lastSeq: lastSeqRef.current, clear, post, fetchBody, listSessions, fetchSessionFile };
+  return { bridgeUrl: BRIDGE_URL, bridgeStatus, refusal, snapshot, bridgeOutdated, flows, logs, dns, unknownEvents, lastSeq: lastSeqRef.current, clear, post, fetchBody, listSessions, fetchSessionFile };
 }

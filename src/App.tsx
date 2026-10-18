@@ -6,11 +6,12 @@
  * folder replaces them until it is closed.
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Radio, Shield, Braces, X, FolderOpen } from 'lucide-react';
+import { Radio, Shield, Braces, Globe, X, FolderOpen } from 'lucide-react';
 import { toBlob } from 'html-to-image';
 import { Asn1Parser } from './components/Asn1Parser';
 import { EsipaExchanges } from './components/EsipaExchanges';
 import { ProxyTab } from './components/ProxyTab';
+import { DnsTab } from './components/DnsTab';
 import { ActionPanel, type ExportOutcome } from './components/ActionPanel';
 import { useProxyBridge, type SessionEntry } from './live/useProxyBridge';
 import { buildSession, pickSession, type LoadedSession } from './live/sessionFolder';
@@ -21,13 +22,14 @@ import { exchangeResult, clockOf, hostOf, pathOf, roundTripMs, byteCountText } f
 import { useSideFile } from './utils/sideFiles';
 import type { ExportDestination, ExportFileType } from './types';
 
-type TabId = 'esipa' | 'proxy' | 'asn1';
+type TabId = 'esipa' | 'proxy' | 'asn1' | 'dns';
 
-/** In this order; DNS (M2), Network and APDU exchanges (M3) come later. */
+/** In this order; Network and APDU exchanges (M3) come later. */
 const TABS: { id: TabId; label: string; icon: typeof Radio }[] = [
   { id: 'esipa', label: 'ESipa exchanges', icon: Radio },
   { id: 'proxy', label: 'Proxy', icon: Shield },
   { id: 'asn1', label: 'ASN.1 parser', icon: Braces },
+  { id: 'dns', label: 'DNS', icon: Globe },
 ];
 
 const JSONL_FILE_TYPE: ExportFileType = { description: 'JSON lines', mimeType: 'application/jsonl', extension: '.jsonl' };
@@ -262,6 +264,9 @@ function App() {
         </div>
         <div className={`flex-1 min-w-0 ${activeTab === 'asn1' ? 'flex' : 'hidden'}`}>
           <Asn1Parser onSaveFile={saveTabFile} />
+        </div>
+        <div className={`flex-1 min-w-0 ${activeTab === 'dns' ? 'flex' : 'hidden'}`}>
+          <DnsTab bridge={bridge} sessionLabel={sessionLabel} dns={session?.dns} onClear={() => void bridge.clear(false)} />
         </div>
         {/* The panel belongs to the live tabs; the ASN.1 parser works on its own input, as in comXplorer. */}
         {activeTab !== 'asn1' && (

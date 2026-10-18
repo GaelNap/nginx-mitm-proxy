@@ -5,6 +5,7 @@
  * Records are re-numbered in file order.
  */
 import { pairRecords, type Exchange, type FlowRecord } from '../utils/flowModel';
+import type { DnsEvent } from './useProxyBridge';
 
 export interface LoadedSession {
   /** "20261018-101500", or the picked file's name. */
@@ -18,6 +19,8 @@ export interface LoadedSession {
   lastAt: string;
   dnsCount: number;
   apduCount: number;
+  /** The queries of dns.jsonl, numbered in file order. */
+  dns: DnsEvent[];
 }
 
 /** flows.jsonl text → records (a half-written last line or a foreign line is skipped). */
@@ -36,6 +39,22 @@ export function parseFlowsJsonl(text: string): FlowRecord[] {
 }
 
 const countLines = (text: string | null) => (text ? text.split(/\r?\n/).filter(l => l.trim()).length : 0);
+
+/** dns.jsonl text → events (file order gives the seq). */
+export function parseDnsJsonl(text: string | null): DnsEvent[] {
+  if (!text) return [];
+  const out: DnsEvent[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line) as Omit<DnsEvent, 'seq'>;
+      if (e && typeof e.qname === 'string') out.push({ seq: out.length + 1, ...e });
+    } catch {
+      // not an event
+    }
+  }
+  return out;
+}
 
 const clock = (seconds: number | undefined) => {
   if (!seconds) return '';
@@ -56,6 +75,7 @@ export function buildSession(label: string, flowsText: string, folder: FileSyste
     lastAt: clock(records[records.length - 1]?.ts),
     dnsCount: countLines(dnsText),
     apduCount: countLines(apduText),
+    dns: parseDnsJsonl(dnsText),
   };
 }
 

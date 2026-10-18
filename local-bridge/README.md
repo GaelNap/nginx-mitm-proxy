@@ -36,11 +36,11 @@ reads the matching `VITE_PROXY_BRIDGE_URL` at build time). It reads
 sessions folder, the nginx prefix whose `logs/` it tails, and the eIM
 settings it reports.
 
-The bridge starts and stops nginx and mitmdump itself (`POST /start`,
-`/stop`, `/nginx/*`, `/mitm/*`, below); `start-proxy.bat` remains the manual
-path and, when the bridge is running, asks it for the session folder
-(`POST /session/new`) and points the addon at `POST /ingest`. The DNS
-responder (`/dns/*`) is the next M2 component.
+The bridge starts and stops nginx, mitmdump and its own DNS responder
+(`POST /start`, `/stop`, `/nginx/*`, `/mitm/*`, `/dns/*`, below);
+`start-proxy.bat` remains the manual path and, when the bridge is running,
+asks it for the session folder (`POST /session/new`) and points the addon at
+`POST /ingest`.
 
 ### How it works
 
@@ -104,6 +104,17 @@ responder (`/dns/*`) is the next M2 component.
   events and `<session>/mitmdump.log`); an unexpected exit is named
   ("`Address already in use` on 127.0.0.1:8080…") and, with `[mitm] restart =
   auto`, followed by up to 3 restarts (2 s, 4 s, 8 s); nginx keeps running.
+- `POST /dns/start` · `/stop` — the DNS responder on `[front] bind_ip`:`[dns]
+  port` (never 0.0.0.0): `[eim] fqdn` A → `network.ini [bearer] proxy_ip`
+  with TTL 60, AAAA → NOERROR/NODATA, every other name forwarded to `[dns]
+  upstream` (`auto` = the DNS of the adapter that owns `bind_ip`; 1.1.1.1
+  only when it has none, logged) with a 2 s SERVFAIL, shadow mode asking the
+  upstream for the fqdn too and recording the answer it never uses, an
+  optional TCP listener (`[dns] tcp = on`). Every query is a `dns` SSE event
+  `{ id, from, dnsId, qname, qtype, answer, source, rcode, ttl, flags, ms,
+  queryHex, answerHex, shadow }` and a line of `<session>/dns.jsonl`. A port
+  held (EACCES / EADDRINUSE, SharedAccess on Windows) or a `bind_ip` that is
+  not an address of this PC is answered `409` with the catalogue sentence.
 - The snapshot's `hints` (and `nginx.hints`, `mitm.hints`) carry the port
   self-check: who holds TCP 443 / 8080 / 8734 / 8735 and UDP 53 (HTTP.sys,
   SharedAccess, another mitmdump…) and the Windows excluded port ranges, with

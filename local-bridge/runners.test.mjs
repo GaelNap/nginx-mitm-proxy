@@ -143,7 +143,7 @@ test('port hints: HTTP.sys on 443, a dev server on 8080, SharedAccess on UDP 53,
 
 // ---- POST /start and friends on a spawned bridge with the fake executables
 
-async function withBridge(fn, labEdits = [], networkText = '') {
+async function withBridge(fn, labEdits = [], networkText = '[bearer]\ndns = 127.0.0.1\nproxy_ip = 127.0.0.1\n') {
   const port = 18000 + Math.floor(Math.random() * 20000);
   const sessions = join(tmp, `s-${port}`);
   const prefix = prefixDir(`nginx-${port}`);
@@ -156,6 +156,9 @@ async function withBridge(fn, labEdits = [], networkText = '') {
   lab = setIniValue(lab, 'paths', 'mitmdump_exe', FAKE_MITM);
   lab = setIniValue(lab, 'paths', 'pki_dir', join(tmp, 'pki'));
   lab = setIniValue(lab, 'front', 'bind_ip', '127.0.0.1');
+  lab = setIniValue(lab, 'dns', 'port', String(20000 + Math.floor(Math.random() * 20000)));   // 53 needs privileges here
+  lab = setIniValue(lab, 'dns', 'shadow', 'off');
+  lab = setIniValue(lab, 'dns', 'upstream', '127.0.0.1:1');
   for (const [s, k, v] of labEdits) lab = setIniValue(lab, s, k, v);
   const labPath = join(cfg, 'lab.ini');
   writeFileSync(labPath, lab);
@@ -237,6 +240,37 @@ test('POST /start with a failing nginx -t answers 409 NGINX_TEST with the output
   }
 });
 
+test('POST /start binds the DNS responder on bind_ip:[dns] port and answers the eimFqdn; /dns/stop; dns.jsonl written', async () => {
+  const dnsPort = 20000 + Math.floor(Math.random() * 20000);
+  await withBridge(async ({ base }) => {
+    const r = await post(base, '/start');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.dns.ok, true);
+    const s = await (await fetch(`${base}/state`)).json();
+    assert.equal(s.dns.state, 'running');
+    assert.equal(s.dns.bind, `127.0.0.1:${dnsPort}`);
+    assert.equal(s.dns.answers, '127.0.0.1');
+    const { Resolver } = await import('node:dns/promises');
+    const resolver = new Resolver({ timeout: 1500 });
+    resolver.setServers([`127.0.0.1:${dnsPort}`]);
+    assert.deepEqual(await resolver.resolve4('eim.test.example', { ttl: true }), [{ address: '127.0.0.1', ttl: 60 }]);
+    await new Promise((res) => setTimeout(res, 300));
+    const s2 = await (await fetch(`${base}/state`)).json();
+    assert.equal(s2.dns.queries, 1);
+    assert.equal(s2.dns.counts.local, 1);
+    const dnsFile = join(s2.session.dir, 'dns.jsonl');
+    assert.ok(existsSync(dnsFile), 'dns.jsonl appended in the session folder');
+    const ev = JSON.parse(readFileSync(dnsFile, 'utf8').trim().split('\n')[0]);
+    assert.equal(ev.qname, 'eim.test.example');
+    assert.equal(ev.source, 'local');
+    const flows = await (await fetch(`${base}/flows?since=0`)).json();
+    void flows;
+    const stop = await post(base, '/dns/stop');
+    assert.equal(stop.data.dns.state, 'off');
+    await post(base, '/stop');
+  }, [['dns', 'port', String(dnsPort)], ['dns', 'shadow', 'off'], ['dns', 'upstream', '127.0.0.1:1']], '[bearer]\ndns = 127.0.0.1\nproxy_ip = 127.0.0.1\n');
+});
+
 test('POST /start with a consistency ko answers 409 CONSISTENCY; /mitm/start alone and /mitm/stop', async () => {
   await withBridge(async ({ base }) => {
     const r = await post(base, '/start');
@@ -251,6 +285,7 @@ test('POST /start with a consistency ko answers 409 CONSISTENCY; /mitm/start alo
     const stop = await post(base, '/mitm/stop');
     assert.equal(stop.data.ok, true);
     const dns = await post(base, '/dns/start');
-    assert.equal(dns.status, 501);
-  }, [], '[bearer]\ndns = 10.9.9.9\nproxy_ip = 127.0.0.1\n');
+    assert.equal(dns.status, 200, JSON.stringify(dns.data));
+    await post(base, '/dns/stop');
+  }, [['dns', 'port', String(20000 + Math.floor(Math.random() * 20000))], ['dns', 'shadow', 'off'], ['dns', 'upstream', '127.0.0.1:1']], '[bearer]\ndns = 10.9.9.9\nproxy_ip = 127.0.0.1\n');
 });

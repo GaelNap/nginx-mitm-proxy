@@ -66,6 +66,11 @@ card-trace's files, listed with their SHA-256 and the few recorded edits in
   card, the consistency lines, and the log viewer (NGINX, MITM, DNS, BRIDGE
   badges) tailing nginx's access and error logs and mitmdump's console live.
 - **ASN.1 parser** — card-trace's tab against the same registry.
+- **DNS** — every query the lab responder answered: type, name → answer,
+  time, source (`local` for the eimFqdn, `forwarded` for the rest), round
+  trip, rcode and TTL, with the shadow answer the network would have given;
+  unfolded: the client, the 16-bit ID, the flags, the upstream, the query and
+  answer bytes.
 - The panel: *Start the proxy* / *Stop the proxy* (the bridge renders
   `lab.conf`, runs `nginx -t`, opens a session folder, starts mitmdump then
   nginx; a failure shows the `nginx -t` output or the port holder in a card),
@@ -101,7 +106,7 @@ networks (or pre-create the two rules of PLAN.md A.8).
 |---|---|---|
 | `nginx.exe` | `<Wi-Fi IP>:443` and `127.0.0.1:443` | the TLS front the eUICC talks to: TLS 1.2, the two SGP.32 ECDHE-ECDSA suites, P-256, the MITM leaf; plain HTTP/1.1 toward mitmdump; JSON access log |
 | `mitmdump.exe` | `127.0.0.1:8080` | reverse proxy toward the real eIM (SNI = eimFqdn, verified against the test CI); the `esipa_tap.py` addon records every message in the session folder's `flows.jsonl` and `flows.mitm`, the TLS key log of the eIM leg in `sslkeys.log` |
-| DNS responder (M2) | `<Wi-Fi IP>:53` | answers the eUICC's own queries for eimFqdn with the Wi-Fi IP |
+| DNS responder (in the proxy bridge) | `<Wi-Fi IP>:53` | answers the eUICC's own queries for eimFqdn with the Wi-Fi IP (TTL 60), AAAA with NODATA, forwards the rest to the adapter's DNS, records the shadow answer |
 | `proxy-bridge.mjs` / CAT bridge (M3) | `127.0.0.1:8734` / `8735` | the two local bridges the web page talks to: the proxy bridge receives the addon's records, tails nginx's logs, owns the session folder and streams SSE ([details](local-bridge/README.md)) |
 | sessions | `C:\esipa-lab\sessions\YYYYMMDD-HHMMSS\` | one folder per run: `flows.jsonl`, `flows.mitm`, `sslkeys.log`, the rendered `lab.conf`, `nginx -T` |
 
@@ -150,7 +155,11 @@ networks (or pre-create the two rules of PLAN.md A.8).
    with the root type `EsipaMessageFromEimToIpa`, is the first live ESipa
    decode. Wireshark on "Adapter for loopback traffic capture" with
    `tcp.port == 8080` shows the same bytes with the SGP.32 tree.
-7. **Baseline of the real eIM** — `tools\capture-baseline.bat <eIM FQDN>
+7. **Synthetic client** — `node tools\fake-ipae.mjs` does what the eUICC
+   does without the card: the DNS query to the responder, TLS 1.2 with the
+   one suite and SNI, the `asn1-workflow.ini` payloads, a notification
+   expecting 204; run it before the card is involved and after every change.
+8. **Baseline of the real eIM** — `tools\capture-baseline.bat <eIM FQDN>
    [<eIM IP>]` writes `docs\baseline\eim-s_client.txt` and
    `eim-curl-headers.txt` (see [`docs/baseline/README.md`](docs/baseline/README.md)).
 

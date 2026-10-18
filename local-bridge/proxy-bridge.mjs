@@ -32,7 +32,7 @@
  *
  * Endpoints (for allowed pages; any other page gets 403 { error: "ORIGIN_NOT_ALLOWED", origin, prompt, message }):
  *   GET  /state                 { version, elevated, session, nginx, mitm, dns, consistency, flows, logs, clients }
- *   GET  /events                SSE: retry 2000, a "state" event first (re-sent whenever it changes), then "flow" and
+ *   GET  /events                SSE: retry 2000, a "state" event first (re-sent whenever it changes), then "flow", "dns" and
  *                               "log" events with id: <seq>; Last-Event-ID replays what was missed (5 000-event backlog)
  *   GET  /flows?since=<seq>     the exchanges (paired records) with a seq above since, for a page without SSE
  *   GET  /body?flow=<id>&phase=request|response   the exact bytes of one message (application/octet-stream)
@@ -48,7 +48,7 @@
  *   POST /nginx/debug { on }    server-level error_log debug in the rendered lab.conf and a reload (Debug handshake)
  *   GET  /nginx/effective       nginx -T (Show effective config)
  *   POST /mitm/start · /stop    mitmdump with the A.2 command line, MITMPROXY_SSLKEYLOGFILE in the session folder
- *   POST /dns/start · /stop     the DNS responder (next M2 component; 501 until then)
+ *   POST /dns/start · /stop     the DNS responder on [front] bind_ip:[dns] port (A → proxy_ip, AAAA → NODATA, others forwarded, shadow)
  *   POST /start · /stop         the whole lab in order: consistency check, lab.conf render, nginx -t, session folder,
  *                               DNS bind, mitmdump, nginx — stop in reverse
  */
@@ -56,6 +56,7 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, createReadStream, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { BridgeError, OriginGuard, corsHeaders, sendJson, sendText, sendError, readRawBody, readJsonBody, sseText, openSse, checkElevation } from './bridge-common.mjs';
 import { FlowStore, IngestError, ESIPA_SCHEMA } from './flow-store.mjs';
@@ -66,6 +67,8 @@ import { renderLabConf, resolveBindIp, syncNetworkIni, labConfIsCurrent, labSett
 import { NginxRunner } from './nginx-runner.mjs';
 import { MitmRunner, mitmArgs } from './mitm-runner.mjs';
 import { listeners, excludedRanges, portHints } from './ports.mjs';
+import { DnsResponder, isLocalAddress } from './dns-responder.mjs';
+import { appendFileSync } from 'node:fs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAG = '[proxy]';
@@ -136,6 +139,63 @@ function runners() {
 }
 let hints = [];
 let debugHandshake = false;
+
+// ---- DNS responder (PLAN §4.6) and the bind_ip watch (every 5 s: is bind_ip still one of this PC's addresses?)
+let dns = null;
+let bindIpWatch = { ip: null, missing: false };
+
+function dnsResponder() {
+  const settings = safeSettings();
+  const bindIp = settings?.bindIp ?? '127.0.0.1';
+  const net = existsSync(NETWORK_INI) ? parseIni(readFileSync(NETWORK_INI, 'utf8')) : {};
+  const answerIp = iniGet(net, 'bearer', 'proxy_ip', bindIp);
+  const want = { bindIp, port: Number(iniGet(lab, 'dns', 'port', '53')) || 53, fqdn: iniGet(lab, 'eim', 'fqdn', 'eim.test.example'), answerIp, upstream: iniGet(lab, 'dns', 'upstream', 'auto'), shadow: iniGet(lab, 'dns', 'shadow', 'on') !== 'off', tcp: iniGet(lab, 'dns', 'tcp', 'off') === 'on' };
+  if (!dns || (dns.state !== 'running' && (dns.bindIp !== want.bindIp || dns.port !== want.port || dns.fqdn !== want.fqdn.toLowerCase() || dns.answerIp !== want.answerIp))) {
+    dns = new DnsResponder({ ...want, log: bridgeLog, onEvent: onDnsEvent });
+  }
+  return dns;
+}
+
+function onDnsEvent(event) {
+  if (session.dir) { try { appendFileSync(join(session.dir, 'dns.jsonl'), JSON.stringify(event) + '\n'); } catch { /* folder gone */ } }
+  store.emit('dns', event);
+  publish();
+}
+
+function dnsStatus() {
+  const mode = iniGet(lab, 'dns', 'mode', 'bridge');
+  const d = dns?.snapshot();
+  return {
+    mode,
+    state: mode === 'off' ? 'off' : d?.state ?? 'off',
+    bind: d?.bind ?? null,
+    port: d?.port ?? (Number(iniGet(lab, 'dns', 'port', '53')) || 53),
+    fqdn: d?.fqdn ?? iniGet(lab, 'eim', 'fqdn', ''),
+    answers: d?.answers ?? null,
+    upstream: d?.upstream ?? null,
+    upstreamInfo: d?.upstreamInfo ?? '',
+    shadow: iniGet(lab, 'dns', 'shadow', 'on') !== 'off',
+    tcp: iniGet(lab, 'dns', 'tcp', 'off') === 'on',
+    queries: d?.queries ?? 0,
+    counts: d?.counts ?? { queries: 0, local: 0, forwarded: 0, shadow: 0, servfail: 0 },
+    error: d?.error ?? '',
+    hints: hints.filter((h) => h.proto === 'udp'),
+    note: mode === 'technitium' ? 'Technitium fallback: documented, not driven by this bridge yet (M4)' : undefined,
+  };
+}
+
+function watchBindIp() {
+  const check = () => {
+    const settings = safeSettings();
+    if (!settings) return;
+    const ip = settings.bindIp;
+    const missing = !isLocalAddress(ip);
+    if (missing !== bindIpWatch.missing || ip !== bindIpWatch.ip) { bindIpWatch = { ip, missing }; publish(); }
+  };
+  check();
+  const t = setInterval(check, 5000);
+  t.unref?.();
+}
 
 /** The §4.3 self-check: who holds the lab's ports (own processes left out). */
 function refreshHints() {
@@ -218,6 +278,14 @@ function consistency() {
     if (dnsList.length && !dnsList.includes(bindIp)) lines.push({ text: `The emulator hands out DNS ${dnsList.join(', ')} but the responder is bound to ${bindIp} — the eUICC's queries would leave the PC; fix \`network.ini [bearer] dns\`.`, tone: 'ko' });
     if (proxyIp && proxyIp !== bindIp) lines.push({ text: `The responder would answer ${proxyIp} for the eIM FQDN but nginx listens on ${bindIp} — the eUICC's TCP channel would miss the proxy; fix \`network.ini [bearer] proxy_ip\`.`, tone: 'ko' });
   }
+  if (bindIpWatch.missing && bindIpWatch.ip === bindIp) {
+    const running = (nginx && nginx.state === 'running') || (dns && dns.state === 'running');
+    let other = '';
+    for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal && !other) other = a.address;
+    lines.push({ text: running
+      ? `The Wi-Fi address changed from ${bindIp} to ${other || 'another address'} — the eUICC's DNS queries and TCP channels now leave the PC; stop the lab, start it again and reset the card so it asks for DNS again`
+      : `${bindIp} is not an address of this PC${other ? ` (Wi-Fi now has ${other})` : ''} — set \`[front] bind_ip = auto\`, or fix lab.ini and network.ini`, tone: 'ko' });
+  }
   if (existsSync(LAB_CONF) && !labConfIsCurrent(readFileSync(LAB_CONF, 'utf8'), labText)) {
     lines.push({ text: 'lab.conf was not rendered from the current lab.ini — render it again (start-proxy.bat does, or POST /config)', tone: 'warn' });
   }
@@ -235,7 +303,7 @@ function snapshot() {
     session: { dir: session.dir ? fwd(session.dir) : null, startedAt: session.startedAt },
     nginx: nginxStatus(),
     mitm: mitmStatus(),
-    dns: { state: 'off', bind: null, answers: 0, upstream: null, shadow: iniGet(lab, 'dns', 'shadow', 'on') === 'on', tcp: iniGet(lab, 'dns', 'tcp', 'off') === 'on', queries: 0, note: 'DNS responder: M2' },
+    dns: dnsStatus(),
     consistency: consistency(),
     hints,
     flows: store.summary(),
@@ -393,22 +461,26 @@ async function startLab() {
   const t = n.test();
   if (!t.ok) { refreshHints(); throw new BridgeError(409, 'NGINX_TEST', t.output); }
   if (!session.dir || store.summary().count > 0) newSession();
-  const dnsNote = iniGet(lab, 'dns', 'mode', 'bridge') === 'off' ? 'DNS responder off ([dns] mode = off)' : 'DNS responder: next M2 component — not started';
-  bridgeLog(dnsNote);
+  let dnsResult = { ok: true, skipped: true };
+  if (iniGet(lab, 'dns', 'mode', 'bridge') === 'bridge') {
+    dnsResult = await dnsResponder().start();
+    if (!dnsResult.ok) refreshHints();   // the lab goes on: nginx and mitmdump still work, the card says why the eUICC's queries will not reach us
+  } else bridgeLog(`DNS responder not started ([dns] mode = ${iniGet(lab, 'dns', 'mode', 'bridge')})`);
   const m = await startMitm();
   const ng = await n.start(listenOf(settings));
   if (!ng.ok) refreshHints();
   publish();
-  return { ok: ng.ok && m.ok, session: fwd(session.dir), nginx: ng, mitm: m, hints: nginxStatus().hints };
+  return { ok: ng.ok && m.ok, session: fwd(session.dir), nginx: ng, mitm: m, dns: dnsResult, hints: nginxStatus().hints };
 }
 
 async function stopLab() {
   const { nginx: n, mitm: m } = runners();
   const ng = await n.stop();
   const md = await m.stop();
+  const dn = dns ? dns.stop() : { ok: true };
   if (session.dir) { const copied = archiveNginxLogs(nginxPrefix(), session.dir); if (copied.length) bridgeLog(`session ${fwd(session.dir)}: ${copied.join(', ')} copied in`); }
   publish();
-  return { ok: true, nginx: ng, mitm: md };
+  return { ok: true, nginx: ng, mitm: md, dns: dn };
 }
 
 // ---- HTTP
@@ -525,7 +597,14 @@ async function handlePost(req, res, url) {
   }
   if (path === '/mitm/start') { const r = await startMitm(); sendJson(req, res, r.ok ? 200 : 409, r); return true; }
   if (path === '/mitm/stop') { sendJson(req, res, 200, await runners().mitm.stop()); return true; }
-  if (path === '/dns/start' || path === '/dns/stop') throw new BridgeError(501, 'NOT_IMPLEMENTED', 'the DNS responder is the next M2 component');
+  if (path === '/dns/start') {
+    const r = await dnsResponder().start();
+    if (!r.ok) refreshHints();
+    publish();
+    sendJson(req, res, r.ok ? 200 : 409, { ...r, dns: dnsStatus() });
+    return true;
+  }
+  if (path === '/dns/stop') { const r = dns ? dns.stop() : { ok: true }; publish(); sendJson(req, res, 200, { ...r, dns: dnsStatus() }); return true; }
   if (path === '/clear') {
     store.clear();
     publish();
@@ -580,6 +659,7 @@ function shutdown() {
   // The children the bridge spawned go with it (nginx started by hand is left alone: its pid is not ours).
   if (mitm?.child) { mitm.stopping = true; mitm.child.kill(); }
   if (nginx?.child && nginx.child.exitCode === null) nginx.child.kill();
+  dns?.stop();
   for (const t of Object.values(tails)) t?.stop();
   for (const res of clients) res.end();
   server.close();
@@ -594,6 +674,7 @@ export function start() {
     checkElevation((value) => { elevated = value; publish(); });
     startNginxTails();
     runners();
+    watchBindIp();
     for (const h of refreshHints()) console.log(`${TAG} ${h.tone}: ${h.text}`);
     const dir = sessionArg ? resolve(sessionArg) : newestSessionDir(sessionsDir());
     if (dir && existsSync(dir)) {
