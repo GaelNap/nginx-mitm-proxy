@@ -83,7 +83,11 @@ card-trace's files, listed with their SHA-256 and the few recorded edits in
   time, source (`local` for the eimFqdn, `forwarded` for the rest), round
   trip, rcode and TTL, with the shadow answer the network would have given;
   unfolded: the client, the 16-bit ID, the flags, the upstream, the query and
-  answer bytes.
+  answer bytes; with the CAT bridge (or a session with `apdus.jsonl`) the
+  chip "BIP channel 2 · SEND DATA #31" names the APDU that carried the query,
+  and the four amber banners say when the eUICC ignored the DNS it was given
+  (foreign resolver, answer not used, no DNS at all, no connection after the
+  answer), each naming the BIP channel and the DNS row.
 - **Lab setup** (the `Info` chip at the bottom of the panel) — *Install*
   (versions and where they come from), *Ports* (the bridge's live port check
   and the `Get-NetTCPConnection` / `netsh` / `Resolve-DnsName` lines),
@@ -101,7 +105,12 @@ card-trace's files, listed with their SHA-256 and the few recorded edits in
   folders, or a folder / a `.jsonl` picked by hand, replayed offline with a
   strip under the tab bar), the export chips `_Flows.jsonl`, `_ESipa.txt`
   (value notation), `_Table.txt`, `_APDU.pcapng` (GSMTAP frames, as
-  comXplorer writes them), `_overview.png`.
+  comXplorer writes them), `_TLS_DNS.pcapng` (the BIP channels as TCP and
+  UDP frames with the real endpoints: the emulator's local ports, nginx, the
+  lab responder), `_overview.png`. An ESipa exchange whose channel the
+  emulator rewrote carries the amber `rewritten` pill and names its BIP
+  channel; a GetEimPackageRequest shows its `rPLMN`, green when it equals
+  `network.ini`'s PLMN.
 - **Network** — the emulator state line ("Registered on 001-01 · channel 1
   UDP 192.168.1.10:53"), the TERMINAL PROFILE in force with its highlight
   chips and the *Authored | Reference (SIMple)* toggle (applied by *Apply and

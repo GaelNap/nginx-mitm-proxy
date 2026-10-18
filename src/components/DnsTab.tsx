@@ -73,7 +73,7 @@ function DnsCard({ e, chip }: { e: DnsEvent; chip?: string }) {
           {e.upstream && <Chip label="Upstream" value={e.upstream} />}
           {e.shadow && <Chip label="Shadow" value={`${e.shadow.addresses.join(', ') || e.shadow.rcode} (${e.shadow.upstream}) — the network would have said`} accent="text-[#c4b5fd]" />}
           <Chip label="At" value={clock(e.time)} />
-          {chip && <Chip label="BIP" value={chip} accent="text-[#c4b5fd]" />}
+          {chip && <Chip label="APDU plane" value={chip} accent="text-[#c4b5fd]" />}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {[['Query', e.queryHex], ['Answer', e.answerHex]].map(([title, hex]) => (
