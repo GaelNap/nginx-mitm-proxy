@@ -1,0 +1,12 @@
+# Wireshark colouring rules of the eSIM lab (PLAN.md §4.9): @name@filter@[foreground][background], 16-bit RGB.
+# Earlier rules win. The palette follows the page: ESipa blue, DNS lime, TLS alerts red, tickets amber, 5xx red.
+@TLS alert@tls.alert_message@[65535,65535,65535][45232,8224,10794]
+@nginx 502 / 504@http.response.code == 502 || http.response.code == 504@[65535,65535,65535][45232,8224,10794]
+@NewSessionTicket (should not appear)@tls.handshake.type == 4@[0,0,0][64250,48059,9252]
+@ESipa request (SGP.32)@sgp32 && http.request@[65535,65535,65535][3598,8224,13107]
+@ESipa response (SGP.32)@sgp32 && http.response@[65535,65535,65535][5140,12850,20560]
+@ESipa HTTP 204@http.response.code == 204@[0,0,0][19018,57054,32896]
+@Hop 2 HTTP (loopback 8080)@tcp.port == 8080 && http@[57054,57054,57054][6939,8224,12850]
+@DNS to the lab responder@udp.port == 53 && dns@[0,0,0][41891,58596,13621]
+@TLS handshake@tls.handshake@[57054,57054,57054][13107,13107,20560]
+@TLS application data@tls.app_data@[49344,49344,49344][11051,11051,15163]

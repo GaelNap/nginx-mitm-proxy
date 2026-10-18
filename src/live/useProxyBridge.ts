@@ -61,6 +61,8 @@ export interface ProxySnapshot {
   mitm: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; source?: string; pid: number | null; listen: string; upstream: string; sni: string; addonSeenAt: number | null; addonSilentMs: number | null; addonState: 'never' | 'ok' | 'silent'; restarts?: number; lastExit?: { code: number | null; signal: string | null; at: number } | null; error?: string; stderrTail?: string[]; restart?: string; args?: string[]; hints?: Hint[] };
   dns: { mode?: string; state: 'off' | 'running' | 'failed'; bind: string | null; port?: number; fqdn?: string; answers: string | null; upstream: string | null; upstreamInfo?: string; shadow: boolean; tcp: boolean; queries: number; counts?: { queries: number; local: number; forwarded: number; shadow: number; servfail: number }; error?: string; hints?: Hint[]; note?: string };
   consistency: { text: string; tone: 'ok' | 'ko' | 'warn' }[];
+  /** The lab as lab.ini describes it, with the file nginx serves (PLAN §4.4: Lab setup, Wireshark card, TLS & HTTP). */
+  lab?: LabInfo;
   /** The port self-check of §4.3: who holds 443 / 8080 / 53 / the bridge ports, the excluded ranges. */
   hints?: Hint[];
   flows: { count: number; lastSeq: number; gaps: number; dropped: number };
@@ -68,6 +70,32 @@ export interface ProxySnapshot {
   clients: number;
   schema?: number;
   labIni?: string;
+}
+
+/** GET /state `lab`: addresses, names and paths of lab.ini; the served chain and the CI root as base64 DER. */
+export interface LabInfo {
+  bindIp: string;
+  httpsPort: number;
+  fqdn: string;
+  eimId: string;
+  upstream: string;
+  adminProtocol: string;
+  pkiDir: string;
+  chain: string;
+  curve: string;
+  tls13: boolean;
+  keepaliveS: number;
+  mitmListen: string;
+  dnsPort: number;
+  nginxPrefix: string;
+  nginxConf: string;
+  repoRoot: string;
+  sessionsDir: string;
+  servedChainFile: string | null;
+  servedChainB64: string[];
+  ciRootFile: string;
+  ciRootB64: string[];
+  trustedCa: string;
 }
 
 export interface Hint {

@@ -31,7 +31,7 @@
  *   PROXY_BRIDGE_LAB_CONF another path for the rendered lab.conf (default: nginx/conf/lab.conf)
  *
  * Endpoints (for allowed pages; any other page gets 403 { error: "ORIGIN_NOT_ALLOWED", origin, prompt, message }):
- *   GET  /state                 { version, elevated, session, nginx, mitm, dns, consistency, flows, logs, clients }
+ *   GET  /state                 { version, elevated, session, nginx, mitm, dns, consistency, lab, flows, logs, clients }
  *   GET  /events                SSE: retry 2000, a "state" event first (re-sent whenever it changes), then "flow", "dns" and
  *                               "log" events with id: <seq>; Last-Event-ID replays what was missed (5 000-event backlog)
  *   GET  /flows?since=<seq>     the exchanges (paired records) with a seq above since, for a page without SSE
@@ -109,6 +109,56 @@ readLab();
 const sessionsDir = () => fwd(iniGet(lab, 'paths', 'sessions_dir', join(REPO_ROOT, 'sessions')));
 const nginxPrefix = () => fwd(iniGet(lab, 'paths', 'nginx_prefix', 'C:/esipa-lab/nginx'));
 const nginxLog = (name) => join(nginxPrefix(), 'logs', name);
+
+/** The certificates of a PEM file as base64 DER, in file order (cached by size and mtime); [] when the file is missing. */
+const pemCache = new Map();
+function pemChainB64(path) {
+  if (!path) return [];
+  let st;
+  try { st = statSync(path); } catch { return []; }
+  const key = `${st.size}:${st.mtimeMs}`;
+  const hit = pemCache.get(path);
+  if (hit && hit.key === key) return hit.chain;
+  const chain = [];
+  for (const m of readFileSync(path, 'utf8').matchAll(/-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/g)) chain.push(m[1].replace(/\s+/g, ''));
+  pemCache.set(path, { key, chain });
+  return chain;
+}
+
+/**
+ * The lab as one block of GET /state (PLAN §4.4: the Lab setup dialog, the Wireshark card and the TLS & HTTP
+ * list read it): the addresses and names of lab.ini, the file nginx serves and its certificates, the CI root.
+ */
+function labSummary() {
+  const s = safeSettings();
+  const bindIp = s?.bindIp ?? iniGet(lab, 'front', 'bind_ip', 'auto');
+  const pkiDir = s?.pkiDir ?? fwd(iniGet(lab, 'paths', 'pki_dir', join(REPO_ROOT, 'pki')));
+  const trustedCa = iniGet(lab, 'eim', 'trusted_ca', 'ci-root.pem');
+  return {
+    bindIp,
+    httpsPort: s?.port ?? Number(iniGet(lab, 'front', 'https_port', '443')),
+    fqdn: iniGet(lab, 'eim', 'fqdn', 'eim.test.example'),
+    eimId: iniGet(lab, 'eim', 'eim_id', iniGet(lab, 'eim', 'fqdn', 'eim.test.example')),
+    upstream: iniGet(lab, 'eim', 'upstream', ''),
+    adminProtocol: iniGet(lab, 'eim', 'admin_protocol', 'gsma/rsp/v1.3.0'),
+    pkiDir,
+    chain: s?.chain ?? iniGet(lab, 'front', 'chain', 'leaf'),
+    curve: s?.curve ?? iniGet(lab, 'front', 'curve', 'prime256v1'),
+    tls13: s?.tls13 ?? false,
+    keepaliveS: s?.keepalive ?? Number(iniGet(lab, 'front', 'keepalive_s', '600')),
+    mitmListen: s?.mitmListen ?? iniGet(lab, 'mitm', 'listen', '127.0.0.1:8080'),
+    dnsPort: Number(iniGet(lab, 'dns', 'port', '53')) || 53,
+    nginxPrefix: nginxPrefix(),
+    nginxConf: fwd(join(REPO_ROOT, 'nginx', 'conf', 'nginx.conf')),
+    repoRoot: fwd(REPO_ROOT),
+    sessionsDir: fwd(sessionsDir()),
+    servedChainFile: s?.certificate ?? null,
+    servedChainB64: pemChainB64(s?.certificate ?? null),
+    ciRootFile: `${pkiDir}/ci-root.pem`,
+    ciRootB64: pemChainB64(`${pkiDir}/ci-root.pem`),
+    trustedCa: /[\\/]/.test(trustedCa) ? fwd(trustedCa) : `${pkiDir}/${trustedCa}`,
+  };
+}
 
 // ---- State
 
@@ -305,6 +355,7 @@ function snapshot() {
     mitm: mitmStatus(),
     dns: dnsStatus(),
     consistency: consistency(),
+    lab: labSummary(),
     hints,
     flows: store.summary(),
     logs: { count: store.logs.length },
@@ -362,7 +413,7 @@ function openSession(dir, { fromStart } = { fromStart: false }) {
 
 function newSession() {
   if (session.dir) {
-    const copied = archiveNginxLogs(nginxPrefix(), session.dir);
+    const copied = archiveNginxLogs(nginxPrefix(), session.dir, session.startedAt);
     if (copied.length) bridgeLog(`session ${session.dir}: ${copied.join(', ')} copied in`);
   }
   const dir = newSessionDir(sessionsDir());
@@ -478,7 +529,7 @@ async function stopLab() {
   const ng = await n.stop();
   const md = await m.stop();
   const dn = dns ? dns.stop() : { ok: true };
-  if (session.dir) { const copied = archiveNginxLogs(nginxPrefix(), session.dir); if (copied.length) bridgeLog(`session ${fwd(session.dir)}: ${copied.join(', ')} copied in`); }
+  if (session.dir) { const copied = archiveNginxLogs(nginxPrefix(), session.dir, session.startedAt); if (copied.length) bridgeLog(`session ${fwd(session.dir)}: ${copied.join(', ')} copied in`); }
   publish();
   return { ok: true, nginx: ng, mitm: md, dns: dn };
 }

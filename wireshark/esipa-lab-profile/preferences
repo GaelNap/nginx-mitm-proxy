@@ -1,0 +1,23 @@
+# Wireshark preferences of the eSIM lab profile (PLAN.md §4.9). Only the lines that differ from the defaults.
+# The (Pre)-Master-Secret log is per session: set it from the Wireshark card of the Proxy tab (Copy the path)
+# or here, e.g.  tls.keylog_file: C:\esipa-lab\nginx-mitm-proxy\sessions\20261018-101500\sslkeys.log
+#tls.keylog_file:
+
+# Columns: number, time of day with milliseconds, addresses, protocol, SNI, HTTP status / DNS name, info.
+gui.column.format:
+	"No.", "%m",
+	"Time", "%Yt",
+	"Source", "%s",
+	"Src port", "%S",
+	"Destination", "%d",
+	"Dst port", "%D",
+	"Protocol", "%p",
+	"SNI", "%Cus:tls.handshake.extensions_server_name:0:R",
+	"HTTP", "%Cus:http.response.code || http.request.uri:0:R",
+	"Info", "%i"
+
+# TLS: reassemble records and application data across TCP segments so the SGP.32 tree appears on leg B.
+tls.desegment_ssl_records: TRUE
+tls.desegment_ssl_application_data: TRUE
+# HTTP on 8080 is in Wireshark's default port list; the sgp32 dissector is bound to application/x-gsma-rsp-asn1.
+http.desegment_body: TRUE

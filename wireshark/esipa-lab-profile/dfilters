@@ -1,0 +1,14 @@
+# Wireshark display filters of the eSIM lab (PLAN.md §4.9) — one per capture point. Copy this file into
+# %APPDATA%\Wireshark\profiles\esipa-lab\ (see README.md); the addresses are the defaults of lab.ini and
+# network.ini (bind_ip 192.168.1.10); the Wireshark card of the Proxy tab renders them with the live values.
+"ESipa hop 2 — loopback, plaintext HTTP to mitmdump (SGP.32 tree)" tcp.port == 8080
+"ESipa hop 2 — only the ESipa messages" http.content_type contains "application/x-gsma-rsp-asn1" || sgp32
+"eUICC DNS — queries to the lab responder" udp.port == 53 && ip.addr == 192.168.1.10
+"eUICC DNS — eim.test.example only" dns.qry.name == "eim.test.example"
+"Leg A — eUICC to nginx (opaque ECDHE, handshake only)" tcp.port == 443 && ip.addr == 192.168.1.10
+"Leg B — mitmproxy to the real eIM (decrypts with the session's sslkeys.log)" tcp.port == 443 && !(ip.addr == 192.168.1.10) && !(ip.addr == 127.0.0.1)
+"TLS alerts (either leg)" tls.alert_message
+"TLS handshakes (either leg)" tls.handshake.type == 1 || tls.handshake.type == 2
+"NewSessionTicket — must stay empty with tls13 = off" tls.handshake.type == 4
+"nginx 502 / 504 toward the eUICC" http.response.code == 502 || http.response.code == 504
+"HTTP 204 — notification acknowledged" http.response.code == 204

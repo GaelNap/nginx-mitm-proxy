@@ -5,7 +5,7 @@
  * in at session end. Also the listing GET /sessions reads and the safe file
  * access of GET /sessions/<stamp>/<file>.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, createReadStream } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -83,13 +83,38 @@ export function sessionFilePath(sessionsDir, stamp, file) {
   return path;
 }
 
-/** Copies nginx's logs into the session at its end, under the names PLAN §4.3 gives. */
-export function archiveNginxLogs(nginxPrefix, sessionDir) {
+/** The time of one nginx log line: the JSON access log's ts, or the error log's "YYYY/MM/DD HH:MM:SS" (local time); null when neither. */
+export function nginxLineTime(line) {
+  if (line.startsWith('{')) {
+    try { const t = Date.parse(JSON.parse(line).ts); return Number.isNaN(t) ? null : t; } catch { return null; }
+  }
+  const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2}) /.exec(line);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime() : null;
+}
+
+/**
+ * Copies nginx's logs into the session at its end, under the names PLAN §4.3 gives. nginx's files grow across
+ * sessions (the prefix's logs/ is never truncated), so with `since` (ms, the session's start) only the lines of this
+ * session are written — one second of tolerance, and lines without a timestamp follow the line before them.
+ */
+export function archiveNginxLogs(nginxPrefix, sessionDir, since = null) {
   const copied = [];
   for (const [from, to] of [['esipa.json.log', 'nginx-access.json.log'], ['error.log', 'nginx-error.log']]) {
     const src = join(nginxPrefix, 'logs', from);
     if (!existsSync(src) || !existsSync(sessionDir)) continue;
-    try { copyFileSync(src, join(sessionDir, to)); copied.push(to); } catch { /* nginx may hold it; the live tail already captured it */ }
+    try {
+      if (since === null) { copyFileSync(src, join(sessionDir, to)); copied.push(to); continue; }
+      const out = [];
+      let keep = false;
+      for (const line of readFileSync(src, 'utf8').split(/\r?\n/)) {
+        if (!line) continue;
+        const t = nginxLineTime(line);
+        if (t !== null) keep = t >= since - 1000;
+        if (keep) out.push(line);
+      }
+      writeFileSync(join(sessionDir, to), out.length ? out.join('\n') + '\n' : '');
+      copied.push(to);
+    } catch { /* nginx may hold it; the live tail already captured it */ }
   }
   return copied;
 }

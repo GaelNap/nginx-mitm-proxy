@@ -49,8 +49,15 @@ asks it for the session folder (`POST /session/new`) and points the addon at
   `<prefix>/logs/`), `mitm { state, listen, upstream, sni, addonSeenAt,
   addonSilentMs, addonState }`, `dns` (M2), `consistency` (the `ko` / `warn`
   lines: `bind_ip` against `network.ini [bearer] dns` and `proxy_ip`, a stale
-  `lab.conf`, an addon that never reported), `flows { count, lastSeq, gaps,
-  dropped }`, `logs { count }`, `clients`.
+  `lab.conf`, an addon that never reported), `lab` (the lab as `lab.ini`
+  describes it — `bindIp`, `httpsPort`, `fqdn`, `eimId`, `upstream`,
+  `adminProtocol`, `pkiDir`, `chain`, `curve`, `tls13`, `keepaliveS`,
+  `mitmListen`, `dnsPort`, `nginxPrefix`, `nginxConf`, `repoRoot`,
+  `sessionsDir` — with `servedChainFile` / `servedChainB64` (the certificates
+  of the file nginx serves, base64 DER, leaf first) and `ciRootFile` /
+  `ciRootB64`, read for the Lab setup dialog, the Wireshark card and the
+  TLS & HTTP list), `flows { count, lastSeq, gaps, dropped }`,
+  `logs { count }`, `clients`.
 - `GET /events` — SSE: `retry: 2000`, a `state` event first and whenever the
   snapshot changes, then `flow` and `log` events, each with `id: <seq>`. A
   browser that reconnects sends `Last-Event-ID` and receives only the events
@@ -69,9 +76,10 @@ asks it for the session folder (`POST /session/new`) and points the addon at
 - `GET /body?flow=<flowId>&phase=request|response` — the exact bytes of one
   message, read back from the session's `flows.jsonl`, as
   `application/octet-stream`.
-- `POST /session/new` — copies nginx's `esipa.json.log` and `error.log` into
-  the current session folder (as `nginx-access.json.log` and
-  `nginx-error.log`), then opens `<sessions_dir>\YYYYMMDD-HHMMSS\` and empties
+- `POST /session/new` — copies the session's lines of nginx's `esipa.json.log`
+  and `error.log` (from the session's start; the files in `<prefix>/logs/`
+  grow across sessions) into the current session folder (as
+  `nginx-access.json.log` and `nginx-error.log`), then opens `<sessions_dir>\YYYYMMDD-HHMMSS\` and empties
   the in-memory backlog. With `Accept: text/plain` the answer is the folder's
   path alone (what `start-proxy.bat` reads). At start the bridge adopts the
   newest folder (or `--session <dir>`).

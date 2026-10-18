@@ -11,7 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FlowStore, IngestError, BODY_INLINE_MAX, NGINX_ERROR_GRACE_MS } from './flow-store.mjs';
 import { LogTail } from './log-tail.mjs';
-import { newSessionDir, listSessions, sessionFilePath, stampOf, archiveNginxLogs } from './session-folder.mjs';
+import { newSessionDir, listSessions, sessionFilePath, stampOf, archiveNginxLogs, nginxLineTime } from './session-folder.mjs';
 import { setIniValue } from './ini.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -175,6 +175,17 @@ test('session folders: stamp, creation, listing newest first, safe file paths, n
   writeFileSync(join(prefix, 'logs', 'error.log'), 'e\n');
   assert.deepEqual(archiveNginxLogs(prefix, d3), ['nginx-access.json.log', 'nginx-error.log']);
   assert.ok(existsSync(join(d3, 'nginx-error.log')));
+  // with `since`, only the session's lines (one second of tolerance; a line without a timestamp follows the one before)
+  writeFileSync(join(prefix, 'logs', 'esipa.json.log'), '{"ts":"2026-10-18T12:00:00+00:00","rid":"old"}\n{"ts":"2026-10-18T13:00:00+00:00","rid":"new"}\n');
+  const local = (h) => `2026/10/18 ${String(h).padStart(2, '0')}:00:00 [info] 1#0: line ${h}`;
+  writeFileSync(join(prefix, 'logs', 'error.log'), `${local(11)}\n${local(13)}\n  continuation\n`);
+  const since = Date.parse('2026-10-18T13:00:00+00:00');
+  archiveNginxLogs(prefix, d3, since);
+  assert.equal(readFileSync(join(d3, 'nginx-access.json.log'), 'utf8'), '{"ts":"2026-10-18T13:00:00+00:00","rid":"new"}\n');
+  const err = readFileSync(join(d3, 'nginx-error.log'), 'utf8');
+  assert.ok(!err.includes('line 11'));
+  assert.ok(err.includes('continuation'), 'the continuation line follows its line');
+  assert.equal(nginxLineTime('2026/10/18 13:00:00 [info] 1#0: x'), new Date(2026, 9, 18, 13, 0, 0).getTime());
 });
 
 // ---- the bridge itself, spawned on a free port with a scratch lab.ini
