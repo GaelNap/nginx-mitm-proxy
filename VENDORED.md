@@ -39,6 +39,7 @@ columns after a deliberate change.
 | `src/pcsc/PcscReaderPicker.tsx` | `src/pcsc/PcscReaderPicker.tsx` | * | `7e2df8b6b220606237586f074c08b9633a07b13885284717fcf23c16f2f5640c` | `7e2df8b6b220606237586f074c08b9633a07b13885284717fcf23c16f2f5640c` |
 | `src/pcsc/usePcscReader.ts` | `src/pcsc/usePcscReader.ts` | * | `7dfa579b140f4a96da8cc57504af691a7ed7fd0b26cb2e94621f4d197a173992` | `7dfa579b140f4a96da8cc57504af691a7ed7fd0b26cb2e94621f4d197a173992` |
 | `src/pcsc/pcscApdu.ts` | `src/pcsc/pcscApdu.ts` | * | `bfdf2ecf33f4614ca4810f19b5c332cff634acf98372443d2dca38b24a0969c7` | `bfdf2ecf33f4614ca4810f19b5c332cff634acf98372443d2dca38b24a0969c7` |
+| `local-bridge/pcsc-helper.cs` | `local-bridge/pcsc-helper.cs` | * | `1339594b223589f3b360dde88efded33271755674fa25427da860baf0f738cf4` | `1339594b223589f3b360dde88efded33271755674fa25427da860baf0f738cf4` |
 | `src/types/file-system-access.d.ts` | `src/types/file-system-access.d.ts` | * | `3adfed931695ff39121f94181cfa7cf0c6a45a74a0b92a324d06778d30542231` | `3adfed931695ff39121f94181cfa7cf0c6a45a74a0b92a324d06778d30542231` |
 | `src/types/index.ts` | `src/types/index.ts` | * | `c19a62ed8a2bc3e5c56a614bebe47e5b25fa328172d7abf486ed19cb18cf3f13` | `c19a62ed8a2bc3e5c56a614bebe47e5b25fa328172d7abf486ed19cb18cf3f13` |
 | `src/index.css` | `src/index.css` | * | `e540e8080ec5c9fc3467b6a8620290714afda4ec1ff178c2fa929e5b7cfa3afe` | `e540e8080ec5c9fc3467b6a8620290714afda4ec1ff178c2fa929e5b7cfa3afe` |
