@@ -1,0 +1,27 @@
+node_modules/
+dist/
+.env
+*.log
+
+# bridge-side files that hold local choices or secrets
+local-bridge/proxy-allowed-origins.txt
+local-bridge/cat-allowed-origins.txt
+
+# rendered by the proxy bridge (or start-proxy.bat) from lab.ini; nginx's own run-time folders
+nginx/conf/lab.conf
+nginx/logs/
+nginx/temp/
+
+# test PKI: keys and certificates never reach git
+pki/*.key
+pki/*.pem
+pki/*.csr
+pki/*.der
+pki/*.srl
+
+# baseline captures carry EIDs, key logs and session folders
+docs/baseline/*.pcapng
+docs/baseline/*.jsonl
+docs/baseline/*.mitm
+docs/baseline/sslkeys*.log
+sessions/
