@@ -68,6 +68,7 @@ import { NginxRunner } from './nginx-runner.mjs';
 import { MitmRunner, mitmArgs } from './mitm-runner.mjs';
 import { listeners, excludedRanges, portHints } from './ports.mjs';
 import { DnsResponder, isLocalAddress } from './dns-responder.mjs';
+import { TechnitiumPoller } from './technitium.mjs';
 import { appendFileSync } from 'node:fs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -200,7 +201,16 @@ function dnsResponder() {
   const net = existsSync(NETWORK_INI) ? parseIni(readFileSync(NETWORK_INI, 'utf8')) : {};
   const answerIp = iniGet(net, 'bearer', 'proxy_ip', bindIp);
   const want = { bindIp, port: Number(iniGet(lab, 'dns', 'port', '53')) || 53, fqdn: iniGet(lab, 'eim', 'fqdn', 'eim.test.example'), answerIp, upstream: iniGet(lab, 'dns', 'upstream', 'auto'), shadow: iniGet(lab, 'dns', 'shadow', 'on') !== 'off', tcp: iniGet(lab, 'dns', 'tcp', 'off') === 'on' };
-  if (!dns || (dns.state !== 'running' && (dns.bindIp !== want.bindIp || dns.port !== want.port || dns.fqdn !== want.fqdn.toLowerCase() || dns.answerIp !== want.answerIp))) {
+  if (iniGet(lab, 'dns', 'mode', 'bridge') === 'technitium') {
+    // The Technitium fallback (§4.6): the server answers, this bridge keeps the zone right and polls its query log.
+    if (!dns || !(dns instanceof TechnitiumPoller) || dns.state === 'off') {
+      const pass = process.env.TECHNITIUM_PASS ?? iniGet(lab, 'dns', 'technitium_pass', '');
+      dns = new TechnitiumPoller({ url: iniGet(lab, 'dns', 'technitium_url', 'http://localhost:5380'), user: iniGet(lab, 'dns', 'technitium_user', 'admin'), pass, zone: iniGet(lab, 'dns', 'technitium_zone', want.fqdn), fqdn: want.fqdn, answerIp, pollMs: Number(iniGet(lab, 'dns', 'technitium_poll_ms', '1000')) || 1000, onEvent: onDnsEvent, log: bridgeLog });
+      if (!pass) bridgeLog('Technitium: [dns] technitium_pass is empty — set it in lab.ini or in TECHNITIUM_PASS before start-proxy-bridge.bat (the token is requested at start and never stored)');
+    }
+    return dns;
+  }
+  if (!dns || dns instanceof TechnitiumPoller || (dns.state !== 'running' && (dns.bindIp !== want.bindIp || dns.port !== want.port || dns.fqdn !== want.fqdn.toLowerCase() || dns.answerIp !== want.answerIp))) {
     dns = new DnsResponder({ ...want, log: bridgeLog, onEvent: onDnsEvent });
   }
   return dns;
@@ -230,7 +240,7 @@ function dnsStatus() {
     counts: d?.counts ?? { queries: 0, local: 0, forwarded: 0, shadow: 0, servfail: 0 },
     error: d?.error ?? '',
     hints: hints.filter((h) => h.proto === 'udp'),
-    note: mode === 'technitium' ? 'Technitium fallback: documented, not driven by this bridge yet (M4)' : undefined,
+    note: mode === 'technitium' ? `Technitium fallback: ${d?.state === 'running' ? 'zone kept, query log polled' : 'the console API at ' + iniGet(lab, 'dns', 'technitium_url', 'http://localhost:5380')}` : undefined,
   };
 }
 
@@ -513,7 +523,7 @@ async function startLab() {
   if (!t.ok) { refreshHints(); throw new BridgeError(409, 'NGINX_TEST', t.output); }
   if (!session.dir || store.summary().count > 0) newSession();
   let dnsResult = { ok: true, skipped: true };
-  if (iniGet(lab, 'dns', 'mode', 'bridge') === 'bridge') {
+  if (iniGet(lab, 'dns', 'mode', 'bridge') !== 'off') {
     dnsResult = await dnsResponder().start();
     if (!dnsResult.ok) refreshHints();   // the lab goes on: nginx and mitmdump still work, the card says why the eUICC's queries will not reach us
   } else bridgeLog(`DNS responder not started ([dns] mode = ${iniGet(lab, 'dns', 'mode', 'bridge')})`);
