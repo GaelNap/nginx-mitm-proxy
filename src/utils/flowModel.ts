@@ -113,6 +113,21 @@ export function originOf(x: Pick<Exchange, 'request' | 'response' | 'error'>): F
 /** The record that carries the HTTP method, path and host: the request, else what there is. */
 export const anyRecord = (x: Exchange): FlowRecord | null => x.request ?? x.response ?? x.error;
 
+/**
+ * The catalogue sentence (PLAN A.9, §4.2) behind a mitmproxy error record: fact — consequence — fix.
+ */
+export function explainMitmError(message: string | null | undefined): string {
+  const m = message ?? '';
+  if (/IP address mismatch/i.test(m)) return `${m} — mitmproxy verified the eIM's certificate against an IP instead of eimFqdn: the addon's esipa_sni option is empty; the bridge sets it from lab.ini [eim] fqdn (restart mitmdump from the Proxy tab).`;
+  if (/hostname mismatch|doesn't match|does not match/i.test(m)) return `${m} — the eIM's certificate carries another name than lab.ini [eim] fqdn: check the SAN of the real CERT.EIM.TLS and the fqdn.`;
+  if (/unable to get (local )?issuer|self.signed|certificate verify failed|verify failed/i.test(m)) return `${m} — lab.ini [eim] trusted_ca does not reach the eIM's chain: against the stand-in it is ci-root.pem, against the real eIM the eIM's CI certificate copied into pki/.`;
+  if (/Connection refused|ECONNREFUSED/i.test(m)) return `${m} — nothing listens at lab.ini [eim] upstream: the eIM is stopped, the Wi-Fi is down, or the stand-in (node tools/eim-stub.mjs) is not running.`;
+  if (/timed out|timeout/i.test(m)) return `${m} — the eIM did not answer in time: Wi-Fi, firewall, or the eIM itself.`;
+  if (/Name or service not known|getaddrinfo|resolve/i.test(m)) return `${m} — the PC cannot resolve lab.ini [eim] upstream: use the eIM's IP in upstream (the addon still sends eimFqdn as SNI).`;
+  if (/unrecognized_name|unrecognized name/i.test(m)) return `${m} — the real eIM refused the SNI mitmproxy sent (leg B): lab.ini [eim] fqdn is not a name this eIM serves.`;
+  return m || 'mitmproxy could not reach the eIM';
+}
+
 /** The ESipa result pill of PLAN §4.4 (HTTP 200, 204, 4xx/5xx, 502 · nginx, 502 · mitmproxy, timeout, pending). */
 export function exchangeResult(x: Exchange, now = Date.now()): Result {
   if (x.error?.origin === 'nginx') {
@@ -120,7 +135,7 @@ export function exchangeResult(x: Exchange, now = Date.now()): Result {
     return { text: `HTTP ${status} · nginx`, tone: 'ko', title: x.error.error ?? '' };
   }
   if (x.error) {
-    return { text: 'HTTP 502 · mitmproxy', tone: 'ko', title: x.error.error ?? 'mitmproxy could not reach the eIM' };
+    return { text: 'HTTP 502 · mitmproxy', tone: 'ko', title: explainMitmError(x.error.error) };
   }
   if (x.response) {
     const s = x.response.status ?? 0;

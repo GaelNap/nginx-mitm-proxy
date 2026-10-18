@@ -97,6 +97,8 @@ export interface CatSnapshot {
   session: PcscSession | null;
   capture: { state: string; error: string; interfaces: string[] };
   selectedReader: string;
+  /** The catalogue sentence after the card was pulled or the reader unplugged. */
+  cardError?: string;
   emulator: EmulatorSnapshot | null;
   settings: CatSettings;
   lab: { bindIp: string; dnsPort: number; httpsPort: number; fqdn: string };
@@ -206,6 +208,7 @@ export function describeCatState(c: Pick<CatBridge, 'bridgeStatus' | 'snapshot' 
   if (s.helper === 'failed') return { text: 'The PC/SC helper failed', tone: 'ko' };
   if (s.helper !== 'ready') return { text: 'Starting the PC/SC helper…', tone: 'wait' };
   if (c.connectError) return { text: c.connectError, tone: 'ko' };
+  if (!s.session && s.cardError) return { text: s.cardError, tone: 'ko' };
   if (!s.session) return { text: c.selectedReader ? `Connecting to ${c.selectedReader}…` : 'No eUICC connected', tone: c.selectedReader ? 'wait' : 'ko' };
   const e = s.emulator;
   const reader = s.session.reader.replace(/\s+\d+$/, '');

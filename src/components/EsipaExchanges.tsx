@@ -15,7 +15,7 @@ import { CopyButton } from './CopyButton';
 import { formatDuration } from '../utils/traceTime';
 import { useSideFile } from '../utils/sideFiles';
 import { decodeHttpBody, payloadFlags, serverOf, serverBookOf, alignWorkflow, observedFromExchanges, SERVER_LABELS, type DecodedBody, type EsipaServer, type Flag, type WorkflowCheck } from '../utils/esipaDecode';
-import { exchangeResult, clockOf, roundTripMs, headerOf, frontTlsText, serverTlsText, hostOf, pathOf, byteCountText, type Exchange, type Result, type ResultTone } from '../utils/flowModel';
+import { exchangeResult, clockOf, roundTripMs, headerOf, frontTlsText, serverTlsText, hostOf, pathOf, byteCountText, explainMitmError, type Exchange, type Result, type ResultTone } from '../utils/flowModel';
 import { rplmnOf, type ChannelLink } from '../utils/dnsCorrelation';
 
 const TONE_STYLES: Record<ResultTone, string> = {
@@ -116,8 +116,9 @@ function describe(x: Exchange, server: EsipaServer, links?: Map<number, ChannelL
   if (link?.rewritten) flags.push({ text: 'rewritten', tone: 'warn', title: `The emulator rewrote the destination of BIP channel ${link.channelId} ([policy] destination): the eUICC asked for another address` });
   const rplmn = sent?.kind === 'asn1' && /GetEimPackageRequest/.test(sent.pdu.name) ? rplmnOf(sent.pdu.result.nodes) : '';
   if (rplmn) flags.push(expectedPlmn ? (rplmn === expectedPlmn ? { text: `rPLMN ${rplmn}`, tone: 'ok', title: 'rPLMN of the GetEimPackageRequest equals network.ini\'s PLMN (M3b acceptance)' } : { text: `rPLMN ${rplmn} ≠ ${expectedPlmn}`, tone: 'warn', title: 'The last registered PLMN the eUICC reports is not the one the emulator announces in PLI and Location status' }) : { text: `rPLMN ${rplmn}`, tone: 'neutral', title: 'The last registered PLMN the eUICC reports' });
-  const sentName = sent?.kind === 'asn1' ? sent.pdu.name : sent?.kind === 'json' ? 'JSON' : sent?.kind === 'text' ? 'text' : sent?.kind === 'truncated' ? 'large body' : '—';
-  const receivedName = received?.kind === 'asn1' ? received.pdu.name : received?.kind === 'json' ? 'JSON' : received?.kind === 'text' ? 'text' : received?.kind === 'truncated' ? 'large body' : '';
+  const jsonName = jsonFunctionOf(x) ? `JSON ${jsonFunctionOf(x)}` : 'JSON';
+  const sentName = sent?.kind === 'asn1' ? sent.pdu.name : sent?.kind === 'json' ? jsonName : sent?.kind === 'text' ? 'text' : sent?.kind === 'truncated' ? 'large body' : '—';
+  const receivedName = received?.kind === 'asn1' ? received.pdu.name : received?.kind === 'json' ? jsonName : received?.kind === 'text' ? 'text' : received?.kind === 'truncated' ? 'large body' : '';
   const answerText = receivedName || (x.response?.status === 204 ? 'HTTP 204 No Content' : x.error ? (x.error.origin === 'nginx' ? `HTTP ${x.error.status} from nginx` : 'mitmproxy error') : x.response ? `HTTP ${x.response.status}` : '— waiting for the eIM');
   const begin = clockOf(x.request?.tStart ?? x.request?.ts);
   const end = clockOf(x.response?.tEnd ?? x.response?.ts ?? x.error?.ts);
@@ -128,6 +129,14 @@ function describe(x: Exchange, server: EsipaServer, links?: Map<number, ChannelL
     searchText: [SERVER_LABELS[server], hostOf(x), pathOf(x), sentName, detail(sent), receivedName, detail(received), answerText, result.text, begin, end, `http ${x.response?.status ?? ''}`, x.error?.error, x.request?.front?.['x-tls-sni']].filter(Boolean).join(' ').toLowerCase(),
   };
 }
+
+/** JSON re-indented with two spaces; the text as it came when it is not JSON after all. */
+function prettyJson(text: string): string {
+  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
+}
+
+/** The ESipa function of the JSON binding, from the path (/gsma/rsp2/esipa/<function>). */
+const jsonFunctionOf = (x: Exchange) => /\/esipa\/([^/?]+)/.exec(pathOf(x))?.[1] ?? '';
 
 function PayloadBlock({ title, body, bodyFile, onFetch }: { title: string; body: DecodedBody | null; bodyFile?: string | null; onFetch?: () => void }) {
   if (!body) return null;
@@ -142,14 +151,17 @@ function PayloadBlock({ title, body, bodyFile, onFetch }: { title: string; body:
       </div>
     );
   }
+  // The JSON binding pane (PLAN §4.4, M4): the body pretty-printed, the ESipa function named from the path.
+  const pretty = body.kind === 'json' ? prettyJson(body.text) : body.text;
   return (
     <div className="bg-[#12151f] rounded-lg border border-[#1e2230] overflow-hidden">
       <div className="px-3 py-2 flex items-center gap-2 border-b border-[#1e2230] text-xs">
         <span className="font-semibold text-[#e4e6ed]">{title}</span>
-        <span className="text-[#6b7290]">{body.contentType ?? 'no Content-Type'}</span>
+        {body.kind === 'json' && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-sm border tracking-wider bg-[#0d2825] text-[#5eead4] border-[#1a4a42]">JSON BINDING</span>}
+        <span className="text-[#6b7290]">{body.contentType ?? 'no Content-Type'}{body.kind === 'json' ? ` · ${byteCountText(body.text.length)}` : ''}</span>
         <span className="ml-auto"><CopyButton text={body.text} /></span>
       </div>
-      <pre className="px-3 py-2 text-[11px] font-mono text-[#c8ccd8] whitespace-pre-wrap break-all max-h-80 overflow-auto">{body.text}</pre>
+      <pre className="px-3 py-2 text-[11px] font-mono text-[#c8ccd8] whitespace-pre-wrap break-all max-h-80 overflow-auto">{pretty}</pre>
     </div>
   );
 }
@@ -197,7 +209,7 @@ function EsipaCard({ row }: { row: EsipaRow }) {
           {x.response?.status === 204
             ? `The ${SERVER_LABELS[server]} answered HTTP/1.1 204 No Content — notification acknowledged, no payload.`
             : x.error
-              ? x.error.error
+              ? (x.error.origin === 'nginx' ? x.error.error : explainMitmError(x.error.error))
               : x.response
                 ? `HTTP ${x.response.status} with no body.`
                 : 'No answer yet — waiting for the eIM.'}

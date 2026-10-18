@@ -126,7 +126,17 @@ function record(kind, data) {
 
 // ---- the helper and the emulator ------------------------------------------------------------------------------------
 
-const helper = new PcscHelper({ source: helperSource(), log: (m) => bridgeLog(m), onChange: (what) => { if (what === 'card-gone' && emulator) void stopEmulator('the card is gone'); publish(); } });
+const helper = new PcscHelper({ source: helperSource(), log: (m) => bridgeLog(m), onChange: (what) => { if (what === 'card-gone') void cardGone(); publish(); } });
+
+/** The catalogue sentence when the reader or the card goes away (PLAN §7 M4 acceptance, A.9). */
+async function cardGone() {
+  const reader = selectedReader || 'the reader';
+  const text = `The card was pulled from ${reader} (or the reader unplugged) — the proactive session is lost: put it back and Connect the eUICC… again (TERMINAL PROFILE is sent by itself).`;
+  if (emulator) { await stopEmulator('the card is gone'); emulator.lastError = text; emulator.state = 'lost'; emulator.event('error', text); }
+  lastCardError = text;
+  bridgeLog(text);
+}
+let lastCardError = '';
 let emulator = null;
 let selectedReader = iniGet(network, 'terminal', 'reader', '') || '';
 let pollTimer = null;
@@ -176,6 +186,7 @@ function snapshot() {
     ...helper.snapshot(),
     capture: { state: 'off', error: '', interfaces: [] },
     selectedReader,
+    cardError: lastCardError,
     emulator: emulator ? emulator.snapshot() : null,
     settings: { profileActive: s.profileActive, pollIntervalS: s.pollIntervalS, channels: s.channels, bufferSize: s.bufferSize, dns: s.dns, localIp: s.localIp, proxyIp: s.proxyIp, plmn: s.plmn, locationStatus: s.locationStatus, policies: { destination: s.policyDestination, dns: s.policyDns, forcePolling: s.forcePolling }, imei: s.imei },
     lab: labFacts(),
@@ -236,6 +247,7 @@ async function handlePost(req, res, url) {
     try {
       const session = await helper.connect(reader, protocol, share);
       selectedReader = reader;
+      lastCardError = '';
       sendJson(req, res, 200, session);
     } catch (err) {
       if (err instanceof BridgeError && err.error === 'SCARD_E_SHARING_VIOLATION') throw new BridgeError(409, err.error, 'The reader is held by another program — close the PC/SC reader view in comXplorer (or any LPA) and connect again.', err.code);
