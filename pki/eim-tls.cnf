@@ -1,0 +1,49 @@
+# pki/eim-tls.cnf — CERT.EIM.TLS-like leaf (SGP.32 v1.3 Table 5, SGP.26 v3.0.2 Table 27 / Annex F EIMtls-ext.cnf
+# minus the CRL distribution points, plus a subjectKeyIdentifier). make-test-pki.ps1 sets EIM_ID and EIM_FQDN in the
+# environment before calling openssl: CN = eimId (EimConfigurationData.eimId), DNS.1 = eimFqdn.
+#   openssl req -new -key eim-tls.key -config eim-tls.cnf -out eim-tls.csr
+#   openssl x509 -req ... -extfile eim-tls.cnf -extensions v3_eim_tls          (all extensions at signing time: the AKI needs the issuer)
+#   -extensions v3_eim_tls_norid writes the non-conformant A/B variant without the registeredID entry.
+[ req ]
+prompt             = no
+distinguished_name = dn
+string_mask        = utf8only
+
+[ dn ]
+C  = DE
+CN = $ENV::EIM_ID
+
+[ v3_eim_tls ]
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = critical, serverAuth, clientAuth
+subjectAltName         = @san
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always, issuer:always
+
+[ v3_eim_tls_norid ]
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = critical, serverAuth, clientAuth
+subjectAltName         = @san_norid
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always, issuer:always
+
+[ san ]
+DNS.1 = $ENV::EIM_FQDN
+RID.1 = 2.999.20
+
+[ san_norid ]
+DNS.1 = $ENV::EIM_FQDN
+
+# tools/eim-stub.mjs: a plain server leaf for the stub that plays the real eIM (mitmproxy verifies it against ci-root.pem
+# with SNI = eimFqdn, so the SAN carries the same name). Same extension set; Table 27 does not apply to it.
+[ v3_eim_stub ]
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = critical, serverAuth
+subjectAltName         = @san_stub
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always, issuer:always
+
+[ san_stub ]
+DNS.1 = $ENV::EIM_FQDN
+DNS.2 = localhost
+IP.1  = 127.0.0.1

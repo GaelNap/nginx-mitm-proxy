@@ -1,0 +1,17 @@
+# pki/eim-subca.cnf — optional sub-CA between the test CI and the eIM TLS leaf (open question 2: the real
+# CERT.EIM.TLS is issued through a sub-CA). openssl req -new -config eim-subca.cnf; signed with -extensions v3_subca.
+[ req ]
+prompt             = no
+distinguished_name = dn
+string_mask        = utf8only
+
+[ dn ]
+C  = DE
+CN = Test eIM Sub-CA
+
+[ v3_subca ]
+basicConstraints       = critical, CA:TRUE, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always, issuer:always
+subjectAltName         = RID:2.999.1
