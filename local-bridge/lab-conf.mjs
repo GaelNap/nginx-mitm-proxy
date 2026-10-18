@@ -22,7 +22,8 @@
  *
  * Usage (M0, from start-proxy.bat; later from the proxy bridge):
  *   node local-bridge/lab-conf.mjs [--lab local-bridge/lab.ini] [--network local-bridge/network.ini]
- *                                  [--out nginx/conf/lab.conf] [--bind-ip 192.168.1.10] [--print]
+ *                                  [--out nginx/conf/lab.conf] [--bind-ip 192.168.1.10] [--print | --env]
+ * --env prints KEY=VALUE lines (paths, upstream, SNI, session folder…) for start-proxy.bat instead of rendering.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -132,9 +133,40 @@ export function syncNetworkIni(networkText, ip) {
   return text;
 }
 
+/** What start-proxy.bat needs from lab.ini, as KEY=VALUE lines (Windows paths for the launcher, forward slashes for nginx). */
+export function envLines(labText, bindIp) {
+  const ini = parseIni(labText);
+  const s = labSettings(labText, bindIp);
+  const win = (p) => String(p).trim().replace(/\//g, '\\').replace(/\\+$/, '');
+  const pkiWin = win(iniGet(ini, 'paths', 'pki_dir', join(REPO_ROOT, 'pki')));
+  const trusted = iniGet(ini, 'eim', 'trusted_ca', 'ci-root.pem');
+  const upstream = iniGet(ini, 'eim', 'upstream', 'https://eim.test.example:443');
+  if (!/^https:\/\/[^\s@/]+(:\d+)?$/.test(upstream)) throw new Error(`lab.ini [eim] upstream = ${upstream}: expected https://host-or-ip:port`);
+  const nginxPrefix = fwd(iniGet(ini, 'paths', 'nginx_prefix', 'C:/esipa-lab/nginx'));
+  return [
+    `BIND_IP=${s.bindIp}`,
+    `HTTPS_PORT=${s.port}`,
+    `NGINX_EXE=${win(iniGet(ini, 'paths', 'nginx_exe', 'C:/esipa-lab/nginx/nginx.exe'))}`,
+    `NGINX_PREFIX=${nginxPrefix}`,
+    `NGINX_CONF=${fwd(join(REPO_ROOT, 'nginx', 'conf', 'nginx.conf'))}`,
+    `MITMDUMP_EXE=${iniGet(ini, 'paths', 'mitmdump_exe', 'mitmdump')}`,
+    `PKI_DIR=${pkiWin}`,
+    `SESSIONS_DIR=${win(iniGet(ini, 'paths', 'sessions_dir', 'C:/esipa-lab/sessions'))}`,
+    `EIM_FQDN=${iniGet(ini, 'eim', 'fqdn', 'eim.test.example')}`,
+    `EIM_UPSTREAM=${upstream}`,
+    `TRUSTED_CA=${/^[A-Za-z]:|^[\\/]/.test(trusted) ? win(trusted) : pkiWin + '\\' + trusted}`,
+    `ADMIN_PROTOCOL=${iniGet(ini, 'eim', 'admin_protocol', 'gsma/rsp/v1.3.0')}`,
+    `MITM_LISTEN=${s.mitmListen}`,
+    `MITM_KEYLOG=${iniGet(ini, 'mitm', 'keylog', 'on').toLowerCase()}`,
+    `MITM_WEB=${iniGet(ini, 'mitm', 'mitmweb', 'off').toLowerCase()}`,
+    `MITM_TCP_TIMEOUT_S=${iniGet(ini, 'mitm', 'tcp_timeout_s', '600')}`,
+    `ADDON=${win(join(REPO_ROOT, 'local-bridge', 'esipa_tap.py'))}`,
+  ];
+}
+
 /** The CLI: render lab.conf from lab.ini, sync network.ini when bind_ip was auto, say what was done. */
 export function main(argv = process.argv.slice(2)) {
-  const opt = { lab: DEFAULT_LAB_INI, network: DEFAULT_NETWORK_INI, out: DEFAULT_LAB_CONF, bindIp: '', print: false };
+  const opt = { lab: DEFAULT_LAB_INI, network: DEFAULT_NETWORK_INI, out: DEFAULT_LAB_CONF, bindIp: '', print: false, env: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--lab') opt.lab = argv[++i];
@@ -142,10 +174,12 @@ export function main(argv = process.argv.slice(2)) {
     else if (a === '--out') opt.out = argv[++i];
     else if (a === '--bind-ip') opt.bindIp = argv[++i];
     else if (a === '--print') opt.print = true;
+    else if (a === '--env') opt.env = true;
     else throw new Error(`unknown argument ${a}`);
   }
   const labText = readFileSync(opt.lab, 'utf8');
   const bind = resolveBindIp(labText, { override: opt.bindIp });
+  if (opt.env) { process.stdout.write(envLines(labText, bind.ip).join('\n') + '\n'); return 0; }
   const conf = renderLabConf(labText, bind.ip);
   if (opt.print) { process.stdout.write(conf); return 0; }
   const previous = existsSync(opt.out) ? readFileSync(opt.out, 'utf8') : null;

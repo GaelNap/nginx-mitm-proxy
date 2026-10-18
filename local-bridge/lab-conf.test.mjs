@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseIni, setIniValue, iniGet } from './ini.mjs';
-import { renderLabConf, labConfIsCurrent, resolveBindIp, syncNetworkIni, fwd } from './lab-conf.mjs';
+import { renderLabConf, labConfIsCurrent, resolveBindIp, syncNetworkIni, fwd, envLines } from './lab-conf.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const labIni = readFileSync(join(here, 'lab.ini'), 'utf8');
@@ -115,4 +115,18 @@ test('setIniValue keeps comments, blank lines and key order, and appends what is
 test('fwd() turns Windows paths into nginx paths', () => {
   assert.equal(fwd('C:\\esipa-lab\\nginx\\'), 'C:/esipa-lab/nginx');
   assert.equal(fwd(' /opt/nginx '), '/opt/nginx');
+});
+
+test('--env lines give start-proxy.bat the paths and addresses of lab.ini', () => {
+  const env = Object.fromEntries(envLines(labIni, '192.168.1.10').map((l) => l.split(/=(.*)/s).slice(0, 2)));
+  assert.equal(env.BIND_IP, '192.168.1.10');
+  assert.equal(env.NGINX_EXE, 'C:\\esipa-lab\\nginx\\nginx.exe');
+  assert.equal(env.NGINX_PREFIX, 'C:/esipa-lab/nginx');
+  assert.match(env.NGINX_CONF, /\/nginx\/conf\/nginx\.conf$/);
+  assert.equal(env.TRUSTED_CA, 'C:\\esipa-lab\\nginx-mitm-proxy\\pki\\ci-root.pem');
+  assert.equal(env.EIM_UPSTREAM, 'https://eim.test.example:443');
+  assert.equal(env.MITM_LISTEN, '127.0.0.1:8080');
+  assert.equal(env.MITM_KEYLOG, 'on');
+  assert.match(env.ADDON, /esipa_tap\.py$/);
+  assert.throws(() => envLines(withKey(labIni, 'eim', 'upstream', 'eim.test.example'), '10.0.0.1'), /upstream/);
 });
