@@ -6,31 +6,37 @@
  * folder replaces them until it is closed.
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Radio, Shield, Braces, Globe, X, FolderOpen } from 'lucide-react';
+import { Radio, Shield, Braces, Globe, X, FolderOpen, CreditCard, FileText } from 'lucide-react';
 import { toBlob } from 'html-to-image';
 import { Asn1Parser } from './components/Asn1Parser';
 import { EsipaExchanges } from './components/EsipaExchanges';
 import { ProxyTab } from './components/ProxyTab';
 import { DnsTab } from './components/DnsTab';
+import { NetworkTab } from './components/NetworkTab';
+import { ApduTab } from './components/ApduTab';
+import { PcscReaderPicker } from './pcsc/PcscReaderPicker';
+import { useCatBridge } from './live/useCatBridge';
 import { ActionPanel, type ExportOutcome } from './components/ActionPanel';
 import { useProxyBridge, type SessionEntry } from './live/useProxyBridge';
 import { buildSession, pickSession, SESSION_SIDE_FILES, type LoadedSession, type SessionTexts } from './live/sessionFolder';
 import { LabSetupDialog } from './components/LabSetupDialog';
-import { saveExportFile, TEXT_FILE_TYPE } from './utils/hexExporter';
+import { saveExportFile, TEXT_FILE_TYPE, PCAPNG_FILE_TYPE, buildGsmSimPacket, buildPcapng, hexStringToBytes, type TimestampedFrame } from './utils/hexExporter';
 import { formatValueNotations } from './utils/asn1Notation';
 import { decodeHttpBody, serverOf, serverBookOf, SERVER_LABELS } from './utils/esipaDecode';
 import { exchangeResult, clockOf, hostOf, pathOf, roundTripMs, byteCountText } from './utils/flowModel';
 import { useSideFile } from './utils/sideFiles';
 import type { ExportDestination, ExportFileType } from './types';
 
-type TabId = 'esipa' | 'proxy' | 'asn1' | 'dns';
+type TabId = 'esipa' | 'proxy' | 'asn1' | 'dns' | 'network' | 'apdu';
 
-/** In this order; Network and APDU exchanges (M3) come later. */
+/** In the order of PLAN §4.4. */
 const TABS: { id: TabId; label: string; icon: typeof Radio }[] = [
   { id: 'esipa', label: 'ESipa exchanges', icon: Radio },
   { id: 'proxy', label: 'Proxy', icon: Shield },
   { id: 'asn1', label: 'ASN.1 parser', icon: Braces },
   { id: 'dns', label: 'DNS', icon: Globe },
+  { id: 'network', label: 'Network', icon: CreditCard },
+  { id: 'apdu', label: 'APDU exchanges', icon: FileText },
 ];
 
 const JSONL_FILE_TYPE: ExportFileType = { description: 'JSON lines', mimeType: 'application/jsonl', extension: '.jsonl' };
@@ -83,6 +89,7 @@ function SessionPicker({ sessions, error, onPick, onFolder, onClose }: { session
 function App() {
   const [activeTab, setActiveTab] = useState<TabId>('esipa');
   const bridge = useProxyBridge();
+  const cat = useCatBridge();
   const [session, setSession] = useState<LoadedSession | null>(null);
   const [picker, setPicker] = useState<{ sessions: SessionEntry[]; error: string } | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -116,7 +123,8 @@ function App() {
   const loadBridgeSession = async (s: SessionEntry) => {
     setPicker(null);
     try {
-      const flowsText = await bridge.fetchSessionFile(s.stamp, 'flows.jsonl');
+      // A session folder without flows.jsonl is legitimate (the card ran, no ESipa flow passed): the other files still load.
+      const flowsText = await bridge.fetchSessionFile(s.stamp, 'flows.jsonl').catch(() => '');
       const texts: SessionTexts = {};
       for (const [key, name] of Object.entries(SESSION_SIDE_FILES) as [keyof SessionTexts, string][]) texts[key] = await bridge.fetchSessionFile(s.stamp, name).catch(() => null);
       setSession(buildSession(s.stamp, flowsText, null, texts));
@@ -187,6 +195,18 @@ function App() {
     return { what: '_Table.txt', destination: await saveFile(lines.join('\n') + '\n', name, TEXT_FILE_TYPE) };
   };
 
+  /** _APDU.pcapng: the emulator's APDUs as GSMTAP frames, the capture card-trace already produces (PLAN §4.9). */
+  const exportApdu = async (): Promise<ExportOutcome> => {
+    const items = session ? session.items : cat.items;
+    const frames: TimestampedFrame[] = [];
+    items.forEach((item, idx) => {
+      const payload = [...(item.commandHex ? hexStringToBytes(item.commandHex) : []), ...(item.responseHex ? hexStringToBytes(item.responseHex) : [])];
+      if (payload.length) frames.push({ bytes: buildGsmSimPacket(payload, idx + 1), timestamp: item.timestamp, formattedTime: item.formattedTime });
+    });
+    if (!frames.length) return { what: '_APDU.pcapng', destination: null, error: 'no APDU to write' };
+    return { what: '_APDU.pcapng', destination: await saveFile(buildPcapng(frames), `${exportBase}_APDU.pcapng`, PCAPNG_FILE_TYPE) };
+  };
+
   /** The ESipa tab, scrolled-away lines included, as a PNG (IpadOverview's pattern). */
   const screenshot = async (): Promise<ExportOutcome> => {
     const root = esipaRef.current;
@@ -242,7 +262,7 @@ function App() {
           <FolderOpen className="w-3.5 h-3.5 text-[#3b82f6]" />
           <span className="text-[#c8ccd8] font-medium">Session {session.label}</span>
           <span className="text-[#6b7290]">
-            {session.flows.length} exchange(s) · {session.dnsCount} DNS query(ies) · {session.apduCount} APDU(s){session.firstAt ? ` · ${session.firstAt} → ${session.lastAt}` : ''}
+            {session.flows.length} exchange(s) · {session.dnsCount} DNS query(ies) · {session.apdus.length || session.apduCount} APDU(s){session.firstAt ? ` · ${session.firstAt} → ${session.lastAt}` : ''}
           </span>
           <button onClick={() => setSession(null)} className="ml-auto flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border bg-[#161a26] border-[#252a3a] text-[#8b92a8] hover:text-[#c0c4d4] transition-colors">
             <X className="w-3.5 h-3.5" />
@@ -270,6 +290,12 @@ function App() {
         <div className={`flex-1 min-w-0 ${activeTab === 'dns' ? 'flex' : 'hidden'}`}>
           <DnsTab bridge={bridge} sessionLabel={sessionLabel} dns={session?.dns} onClear={() => void bridge.clear(false)} />
         </div>
+        <div className={`flex-1 min-w-0 ${activeTab === 'network' ? 'flex' : 'hidden'}`}>
+          <NetworkTab cat={cat} sessionLabel={sessionLabel} events={session?.catEvents} onClear={() => void cat.clear(false)} />
+        </div>
+        <div className={`flex-1 min-w-0 ${activeTab === 'apdu' ? 'flex' : 'hidden'}`}>
+          <ApduTab cat={cat} sessionLabel={sessionLabel} apdus={session?.apdus} items={session?.items} onClear={() => void cat.clear(false)} />
+        </div>
         {/* The panel belongs to the live tabs; the ASN.1 parser works on its own input, as in comXplorer. */}
         {activeTab !== 'asn1' && (
           <ActionPanel
@@ -280,13 +306,18 @@ function App() {
             onExportFlows={exportFlows}
             onExportEsipa={exportEsipa}
             onExportTable={exportTable}
+            onExportApdu={exportApdu}
             onScreenshot={screenshot}
             hasFlows={flows.length > 0}
+            hasApdus={(session ? session.items : cat.items).length > 0}
+            cat={cat}
+            onConnectEuicc={cat.openPicker}
             onInfo={() => setLabSetup(true)}
           />
         )}
       </div>
 
+      {cat.pickerOpen && cat.bridgeStatus === 'online' && <PcscReaderPicker pcsc={cat.pcscView} onSelect={reader => { void cat.select(reader); setActiveTab('network'); }} />}
       {labSetup && <LabSetupDialog bridge={bridge} onClose={() => setLabSetup(false)} />}
       {picker && <SessionPicker sessions={picker.sessions} error={picker.error} onPick={s => void loadBridgeSession(s)} onFolder={() => void loadFolder()} onClose={() => setPicker(null)} />}
     </div>

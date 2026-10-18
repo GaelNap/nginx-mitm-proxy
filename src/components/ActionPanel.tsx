@@ -6,8 +6,9 @@
  * widths, buttons, result cards and wording.
  */
 import { useState } from 'react';
-import { Network, Square, Play, CreditCard, FolderOpen, Download, Info, X, CheckCircle2, AlertCircle, Camera, Loader2 } from 'lucide-react';
+import { Network, Square, Play, CreditCard, FolderOpen, Download, Info, X, CheckCircle2, AlertCircle, Camera, Loader2, Unplug } from 'lucide-react';
 import { describeProxyState, proxyBridgeCommand, BridgeCallError, type ProxyBridge } from '../live/useProxyBridge';
+import { describeCatState, catBridgeCommand, type CatBridge } from '../live/useCatBridge';
 import { CopyButton } from './CopyButton';
 import type { ExportDestination } from '../types';
 
@@ -29,7 +30,12 @@ interface ActionPanelProps {
   onExportEsipa: () => Promise<ExportOutcome | null>;
   onExportTable: () => Promise<ExportOutcome | null>;
   onScreenshot: () => Promise<ExportOutcome | null>;
+  onExportApdu: () => Promise<ExportOutcome | null>;
   hasFlows: boolean;
+  hasApdus: boolean;
+  /** The eUICC side (M3): the CAT bridge and the reader picker. */
+  cat: CatBridge;
+  onConnectEuicc: () => void;
   /** Opens the Lab setup dialog (M2) — undefined hides the chip. */
   onInfo?: () => void;
 }
@@ -61,7 +67,11 @@ function SavedTo({ label, destination }: { label: string; destination: ExportDes
 
 const SECONDARY = 'flex items-center justify-center gap-2.5 w-full py-2 px-4 bg-[#1a1f2e] hover:bg-[#222838] text-[#c0c4d4] font-medium rounded-xl border border-[#252a3a] transition-all duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100';
 
-export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSession, onExportFlows, onExportEsipa, onExportTable, onScreenshot, hasFlows, onInfo }: ActionPanelProps) {
+export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSession, onExportFlows, onExportEsipa, onExportTable, onExportApdu, onScreenshot, hasFlows, hasApdus, cat, onConnectEuicc, onInfo }: ActionPanelProps) {
+  const catStatus = describeCatState(cat);
+  const catDown = cat.bridgeStatus === 'unreachable' || cat.bridgeStatus === 'refused';
+  const catCommand = catBridgeCommand(cat.refusal?.origin);
+  const euiccConnected = !!cat.snapshot?.session;
   const [results, setResults] = useState<ExportOutcome[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
@@ -169,11 +179,44 @@ export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSessio
           </div>
         )}
 
-        {/* Connect the eUICC… — teal, the PC/SC reader source (M3) */}
-        <button disabled title="The CAT bridge and the terminal emulator come with M3" className="flex items-center justify-center gap-2.5 w-full py-2 px-4 font-medium rounded-xl transition-all duration-200 active:scale-[0.97] bg-[#0d9488] hover:bg-[#0f766e] text-white shadow-lg shadow-[#0d9488]/20 disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100">
-          <CreditCard className="w-[18px] h-[18px]" />
-          Connect the eUICC…
+        {/* Connect the eUICC… — teal, the PC/SC reader source (PLAN §4.4, §4.7): the picker, then exclusive connect and TERMINAL PROFILE */}
+        <button
+          onClick={euiccConnected ? () => void cat.release() : onConnectEuicc}
+          disabled={offline || cat.busy || cat.bridgeOutdated}
+          title={offline ? 'Close the loaded session first' : euiccConnected ? 'Stop the emulator, close every channel and release the reader' : 'Pick the PC/SC reader holding the eUICC — the terminal profile is sent by itself'}
+          className={`flex items-center justify-center gap-2.5 w-full py-2 px-4 font-medium rounded-xl transition-all duration-200 active:scale-[0.97] text-white shadow-lg disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 ${euiccConnected ? 'bg-[#dc2626] hover:bg-[#b91c1c] shadow-[#dc2626]/20' : 'bg-[#0d9488] hover:bg-[#0f766e] shadow-[#0d9488]/20'}`}
+        >
+          {cat.busy ? <Loader2 className="w-[18px] h-[18px] animate-spin" /> : euiccConnected ? <Unplug className="w-[18px] h-[18px]" /> : <CreditCard className="w-[18px] h-[18px]" />}
+          {euiccConnected ? 'Release the eUICC' : 'Connect the eUICC…'}
         </button>
+        {!offline && (cat.engaged || euiccConnected) && (
+          <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${box(catStatus.tone)}`}>
+            <p className="flex items-center gap-1.5 min-w-0">
+              <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${dot(catStatus.tone)}`} />
+              <span className="text-[#c0c4d4] truncate" title={catStatus.text}>{catStatus.text}</span>
+            </p>
+            {cat.snapshot?.session && <p className="text-[#6b7290] truncate" title={cat.snapshot.session.atr}>{cat.snapshot.session.protocol} · ATR {cat.snapshot.session.atr}</p>}
+            {cat.snapshot?.helper === 'failed' && cat.snapshot.helperError && <pre className="text-[11px] font-mono text-[#f87171] whitespace-pre-wrap break-all max-h-40 overflow-auto">{cat.snapshot.helperError}</pre>}
+            {cat.snapshot?.emulator?.notFaithful && <p className="text-[#fbbf24]">not faithful — a policy, the reference profile or force polling is on (Network tab)</p>}
+            {cat.bridgeOutdated && <p className="text-[#f87171]">Restart the CAT bridge (older than this page) — close its window and start it again (start-cat-bridge.bat)</p>}
+            {cat.unknownEvents > 0 && <p className="text-[#fbbf24]">{cat.unknownEvents} event(s) of an unknown kind were ignored — update the page</p>}
+            {cat.snapshot?.sessionDir && <p className="text-[#6b7290] truncate" title={cat.snapshot.sessionDir}>apdus.jsonl in {cat.snapshot.sessionDir.split('/').pop()}</p>}
+          </div>
+        )}
+        {!offline && cat.engaged && catDown && (
+          <div className="p-3 rounded-xl border border-[#252a3a] bg-[#161a26] text-xs text-[#8b92a8] space-y-2">
+            {cat.bridgeStatus === 'refused' && cat.refusal ? (
+              <p>The CAT bridge refuses this page ({cat.refusal.origin}) — {cat.refusal.prompt === 'asking' ? 'type y in its window to allow it, or start it with the command below.' : cat.refusal.prompt === 'declined' ? 'it was refused in the bridge window; restart it with the command below.' : cat.refusal.prompt === 'no-origin' ? 'this page has no origin (a file opened from disk?): serve esipaXplorer from a web server.' : 'start it with the command below to allow it.'}</p>
+            ) : (
+              <p>The CAT bridge is not running — A browser cannot reach smart card readers by itself. Start the small local bridge on this computer — the readers appear here as soon as it answers on {cat.bridgeUrl}.</p>
+            )}
+            <div className="flex items-center gap-2 bg-[#0b0e17] rounded-lg border border-[#252a3a] px-2.5 py-1.5 font-mono text-[11px] text-[#c8ccd8]">
+              <span className="min-w-0 break-all">{catCommand}</span>
+              <CopyButton text={catCommand} />
+            </div>
+            <p className="text-[#4a5068]">On Windows you can also double-click local-bridge\\start-cat-bridge.bat — the view reconnects by itself.</p>
+          </div>
+        )}
 
         {offline ? (
           <button onClick={onCloseSession} className={SECONDARY} title="Return to the live view">
@@ -194,8 +237,9 @@ export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSessio
               { what: '_Flows.jsonl', fn: onExportFlows, title: 'The records of the session as the addon wrote them, one JSON line per message' },
               { what: '_ESipa.txt', fn: onExportEsipa, title: 'Every payload in ASN.1 value notation, with a header line per exchange' },
               { what: '_Table.txt', fn: onExportTable, title: 'One line per exchange: time, server, function, HTTP code, sizes' },
+              { what: '_APDU.pcapng', fn: onExportApdu, title: 'The emulator\'s APDUs as GSMTAP frames — the capture Wireshark opens as GSM SIM', apdu: true },
             ].map(e => (
-              <button key={e.what} onClick={() => void run(e.what, e.fn)} disabled={!hasFlows || busy !== null} title={e.title} className="flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border transition-colors bg-[#161a26] border-[#252a3a] text-[#8b92a8] hover:text-[#c0c4d4] disabled:opacity-40 disabled:cursor-not-allowed">
+              <button key={e.what} onClick={() => void run(e.what, e.fn)} disabled={(e.apdu ? !hasApdus : !hasFlows) || busy !== null} title={e.title} className="flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border transition-colors bg-[#161a26] border-[#252a3a] text-[#8b92a8] hover:text-[#c0c4d4] disabled:opacity-40 disabled:cursor-not-allowed">
                 <Download className="w-3 h-3" />
                 {e.what}
               </button>
