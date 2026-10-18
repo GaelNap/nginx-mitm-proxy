@@ -35,7 +35,8 @@ RID.1 = 2.999.20
 DNS.1 = $ENV::EIM_FQDN
 
 # tools/eim-stub.mjs: a plain server leaf for the stub that plays the real eIM (mitmproxy verifies it against ci-root.pem
-# with SNI = eimFqdn, so the SAN carries the same name). Same extension set; Table 27 does not apply to it.
+# with SNI = eimFqdn, so the SAN carries that name and nothing else — no IP entry, so that an upstream targeted by IP
+# without the addon's SNI fails with "IP address mismatch" exactly as the real eIM would). Table 27 does not apply to it.
 [ v3_eim_stub ]
 keyUsage               = critical, digitalSignature
 extendedKeyUsage       = critical, serverAuth
@@ -45,5 +46,3 @@ authorityKeyIdentifier = keyid:always, issuer:always
 
 [ san_stub ]
 DNS.1 = $ENV::EIM_FQDN
-DNS.2 = localhost
-IP.1  = 127.0.0.1

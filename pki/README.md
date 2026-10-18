@@ -13,7 +13,7 @@ describes:
 | `eim-tls.pem` | CERT.EIM.TLS-like leaf issued **by the CI** (`lab.ini [front] chain = leaf`) | nginx `ssl_certificate` |
 | `eim-tls-subca.pem`, `eim-mitm-chain.pem` | the same key issued **by the sub-CA**, and leaf + sub-CA in nginx's order (`chain = leaf+subca`, the default) | nginx `ssl_certificate` |
 | `eim-tls-norid.pem` | with `-NoRid`: the non-conformant A/B variant whose SAN has no `registeredID` entry | the "bad_certificate" row of PLAN §4.1 |
-| `eim-stub.key` / `eim-stub.pem` | a plain server leaf under the CI, SAN = eimFqdn + localhost + 127.0.0.1 | `tools/eim-stub.mjs`, the stand-in for the real eIM |
+| `eim-stub.key` / `eim-stub.pem` | a plain server leaf under the CI, SAN = eimFqdn only, like the real eIM | `tools/eim-stub.mjs`, the stand-in for the real eIM |
 
 The leaf follows SGP.32 v1.3 Table 5 / SGP.26 v3.0.2 Table 27: `keyUsage`
 critical digitalSignature; `extendedKeyUsage` critical serverAuth + clientAuth;
