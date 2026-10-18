@@ -60,12 +60,16 @@ card-trace's files, listed with their SHA-256 and the few recorded edits in
   workflow (*Indirect | Direct*) with "N of M step(s) seen in order". A 204
   reads "HTTP 204 · notification acknowledged"; a 502 is blamed on nginx
   (mitmdump unreachable) or on mitmproxy (eIM unreachable) by the bridge.
-- **Proxy** — the nginx, mitmproxy and DNS responder cards, the consistency
-  lines, and the log viewer (NGINX, MITM, DNS, BRIDGE badges) tailing nginx's
-  access and error logs live.
+- **Proxy** — the nginx card (*Test config*, *Start / Stop nginx*, *Reload*,
+  *Debug handshake*, *Show effective config*, the port hints), the mitmproxy
+  card (*Start / Stop mitmdump*, restarts, the exit reason), the DNS responder
+  card, the consistency lines, and the log viewer (NGINX, MITM, DNS, BRIDGE
+  badges) tailing nginx's access and error logs and mitmdump's console live.
 - **ASN.1 parser** — card-trace's tab against the same registry.
-- The panel: *Start the proxy* (from M2; the launcher until then), *Connect
-  the eUICC…* (M3), *Load session…* (the bridge's session folders, or a
+- The panel: *Start the proxy* / *Stop the proxy* (the bridge renders
+  `lab.conf`, runs `nginx -t`, opens a session folder, starts mitmdump then
+  nginx; a failure shows the `nginx -t` output or the port holder in a card),
+  *Connect the eUICC…* (M3), *Load session…* (the bridge's session folders, or a
   folder / a `.jsonl` picked by hand, replayed offline with a strip under
   the tab bar), the export chips `_Flows.jsonl`, `_ESipa.txt` (value
   notation), `_Table.txt`, `_overview.png`.
@@ -117,11 +121,12 @@ networks (or pre-create the two rules of PLAN.md A.8).
 3. **Ports** — `tools\check-ports.bat`: who holds TCP 443 / 8080 / 8734 / 8735
    and UDP 53 (HTTP.sys, SharedAccess…), the Windows excluded port ranges, the
    adapter of the default route.
-4. **Start** — `local-bridge\start-proxy-bridge.bat` first (the bridge; it
-   stays up across runs), then `local-bridge\start-proxy.bat`: renders
-   `nginx\conf\lab.conf` from `lab.ini`, runs `nginx -t`, asks the bridge
-   for a session folder, starts mitmdump (records POSTed to the bridge) and
-   nginx in two windows. `local-bridge\stop-proxy.bat` stops both.
+4. **Start** — `local-bridge\start-proxy-bridge.bat` (the bridge; it stays
+   up across runs), open the page and press *Start the proxy*: the bridge
+   renders `nginx\conf\lab.conf` from `lab.ini`, runs `nginx -t`, opens a
+   session folder, starts mitmdump (records POSTed to the bridge) then nginx
+   as its own children. `local-bridge\start-proxy.bat` / `stop-proxy.bat`
+   remain the manual path without the page.
 5. **Check the front** (PLAN.md A.7, printed by the launcher):
 
    ```

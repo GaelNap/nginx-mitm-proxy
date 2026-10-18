@@ -6,8 +6,8 @@
  * widths, buttons, result cards and wording.
  */
 import { useState } from 'react';
-import { Network, Square, Play, CreditCard, FolderOpen, Download, Info, X, CheckCircle2, AlertCircle, Camera } from 'lucide-react';
-import { describeProxyState, proxyBridgeCommand, type ProxyBridge } from '../live/useProxyBridge';
+import { Network, Square, Play, CreditCard, FolderOpen, Download, Info, X, CheckCircle2, AlertCircle, Camera, Loader2 } from 'lucide-react';
+import { describeProxyState, proxyBridgeCommand, BridgeCallError, type ProxyBridge } from '../live/useProxyBridge';
 import { CopyButton } from './CopyButton';
 import type { ExportDestination } from '../types';
 
@@ -64,9 +64,35 @@ const SECONDARY = 'flex items-center justify-center gap-2.5 w-full py-2 px-4 bg-
 export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSession, onExportFlows, onExportEsipa, onExportTable, onScreenshot, hasFlows, onInfo }: ActionPanelProps) {
   const [results, setResults] = useState<ExportOutcome[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+  /** Why the last Start / Stop failed: the nginx -t output, the consistency lines, the mitmdump error. */
+  const [labError, setLabError] = useState<{ title: string; text: string } | null>(null);
   const offline = sessionLabel !== '';
   const status = offline ? { text: `offline — session ${sessionLabel}`, tone: 'ok' as const } : describeProxyState(bridge);
-  const proxyUp = !offline && bridge.snapshot?.nginx.state === 'running' && bridge.snapshot?.mitm.state === 'running';
+  const nginxState = bridge.snapshot?.nginx.state ?? 'off';
+  const mitmState = bridge.snapshot?.mitm.state ?? 'off';
+  const proxyUp = !offline && (nginxState === 'running' || nginxState === 'starting' || mitmState === 'running' || mitmState === 'starting');
+  const starting = nginxState === 'starting' || mitmState === 'starting';
+
+  /** POST /start or /stop (PLAN §4.3): nginx -t output, consistency lines and mitmdump errors land in a card. */
+  const toggleProxy = async () => {
+    setSwitching(true);
+    setLabError(null);
+    try {
+      if (proxyUp) {
+        await bridge.post('/stop');
+      } else {
+        const r = await bridge.post<{ ok: boolean; nginx: { ok: boolean; output: string }; mitm: { ok: boolean; output: string }; hints?: { text: string }[] }>('/start');
+        if (!r.ok) setLabError({ title: !r.nginx.ok ? 'nginx did not start' : 'mitmdump did not start', text: [!r.nginx.ok ? r.nginx.output : r.mitm.output, ...(r.hints ?? []).map(h => h.text)].filter(Boolean).join('\n') });
+      }
+    } catch (err) {
+      const code = err instanceof BridgeCallError ? err.code : 'BRIDGE_ERROR';
+      const title = code === 'NGINX_TEST' ? 'nginx -t failed' : code === 'CONSISTENCY' ? 'lab.ini and network.ini disagree' : code === 'LAB_INI' ? 'lab.ini cannot be rendered' : 'The proxy could not be started';
+      setLabError({ title, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSwitching(false);
+    }
+  };
   const bridgeDown = bridge.bridgeStatus === 'unreachable' || bridge.bridgeStatus === 'refused';
   const command = proxyBridgeCommand(bridge.refusal?.origin);
 
@@ -98,21 +124,30 @@ export function ActionPanel({ bridge, sessionLabel, onLoadSession, onCloseSessio
       </div>
 
       <div className="p-4 flex flex-col gap-3 mt-5">
-        {/* Start the proxy — blue, red while up. Process control from the page comes with M2: until then the button names the launcher. */}
+        {/* Start the proxy — blue, red while up: POST /start brings nginx, mitmdump and the DNS responder up in order (PLAN §4.3). */}
         <button
-          disabled={offline || bridgeDown || bridge.bridgeOutdated || !bridge.snapshot}
-          title={offline ? 'Close the loaded session first' : proxyUp ? 'nginx, mitmdump and the DNS responder are stopped from the page in M2 — use local-bridge\\stop-proxy.bat' : 'nginx, mitmdump and the DNS responder are started from the page in M2 — use local-bridge\\start-proxy.bat'}
+          onClick={() => void toggleProxy()}
+          disabled={offline || bridgeDown || bridge.bridgeOutdated || !bridge.snapshot || switching}
+          title={offline ? 'Close the loaded session first' : proxyUp ? 'Stop nginx and mitmdump (the session folder is kept)' : 'Consistency check, lab.conf from lab.ini, nginx -t, a new session folder, mitmdump, nginx'}
           className={`flex items-center justify-center gap-2.5 w-full py-2 px-4 font-medium rounded-xl transition-all duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 text-white shadow-lg ${proxyUp ? 'bg-[#dc2626] hover:bg-[#b91c1c] shadow-[#dc2626]/20' : 'bg-[#3b82f6] hover:bg-[#2563eb] shadow-[#3b82f6]/20'}`}
         >
-          {proxyUp ? <Square className="w-[18px] h-[18px]" /> : <Play className="w-[18px] h-[18px]" />}
+          {switching || starting ? <Loader2 className="w-[18px] h-[18px] animate-spin" /> : proxyUp ? <Square className="w-[18px] h-[18px]" /> : <Play className="w-[18px] h-[18px]" />}
           {proxyUp ? 'Stop the proxy' : 'Start the proxy'}
         </button>
+        {labError && (
+          <ResultCard title={labError.title} tone="warning" onClose={() => setLabError(null)}>
+            <pre className="text-[11px] font-mono text-[#fcd34d] whitespace-pre-wrap break-all pl-6 max-h-60 overflow-auto">{labError.text}</pre>
+          </ResultCard>
+        )}
         <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${box(status.tone)}`}>
           <p className="flex items-center gap-1.5 min-w-0">
             <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${dot(status.tone)}`} />
             <span className="text-[#c0c4d4] truncate" title={status.text}>{status.text}</span>
           </p>
           {!offline && bridge.snapshot?.session.dir && <p className="text-[#6b7290] truncate" title={bridge.snapshot.session.dir}>session {bridge.snapshot.session.dir.split('/').pop()}</p>}
+          {!offline && bridge.snapshot?.hints?.map(h => (
+            <p key={h.text} className={h.tone === 'ko' ? 'text-[#f87171]' : 'text-[#fbbf24]'}>{h.text}</p>
+          ))}
           {!offline && bridge.snapshot?.consistency.map(c => (
             <p key={c.text} className={c.tone === 'ko' ? 'text-[#f87171]' : c.tone === 'warn' ? 'text-[#fbbf24]' : 'text-[#6b7290]'}>{c.text}</p>
           ))}

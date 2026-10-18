@@ -57,15 +57,24 @@ export interface ProxySnapshot {
   version: number;
   elevated: boolean | null;
   session: { dir: string | null; startedAt: number | null };
-  nginx: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; source?: string; pid: number | null; listen: string[]; test: { ok: boolean; output: string } | null };
-  mitm: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; pid: number | null; listen: string; upstream: string; sni: string; addonSeenAt: number | null; addonSilentMs: number | null; addonState: 'never' | 'ok' | 'silent' };
+  nginx: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; source?: string; pid: number | null; listen: string[]; test: { ok: boolean; output: string; at?: number } | null; error?: string; stderrTail?: string[]; hints?: Hint[]; debug?: boolean };
+  mitm: { state: 'off' | 'starting' | 'running' | 'failed' | 'unknown'; source?: string; pid: number | null; listen: string; upstream: string; sni: string; addonSeenAt: number | null; addonSilentMs: number | null; addonState: 'never' | 'ok' | 'silent'; restarts?: number; lastExit?: { code: number | null; signal: string | null; at: number } | null; error?: string; stderrTail?: string[]; restart?: string; args?: string[]; hints?: Hint[] };
   dns: { state: string; bind: string | null; answers: number; upstream: string | null; shadow: boolean; tcp: boolean; queries: number; note?: string };
   consistency: { text: string; tone: 'ok' | 'ko' | 'warn' }[];
+  /** The port self-check of §4.3: who holds 443 / 8080 / 53 / the bridge ports, the excluded ranges. */
+  hints?: Hint[];
   flows: { count: number; lastSeq: number; gaps: number; dropped: number };
   logs: { count: number };
   clients: number;
   schema?: number;
   labIni?: string;
+}
+
+export interface Hint {
+  port: number;
+  proto: 'tcp' | 'udp';
+  tone: 'ko' | 'warn';
+  text: string;
 }
 
 export type LogSource = 'nginx-access' | 'nginx-error' | 'mitm' | 'dns' | 'bridge' | string;
@@ -179,7 +188,7 @@ export function describeProxyState(b: Pick<ProxyBridge, 'bridgeStatus' | 'snapsh
   const s = b.snapshot;
   const ko = s.consistency.find(c => c.tone === 'ko');
   const nginx = s.nginx.state === 'running' ? `nginx :${s.nginx.listen[0]?.split(':').pop() ?? '443'} up` : s.nginx.state === 'failed' ? 'nginx failed' : 'nginx off';
-  const mitm = s.mitm.state === 'running' ? `mitmdump :${s.mitm.listen.split(':').pop()} up` : s.mitm.state === 'failed' ? 'mitmdump failed' : s.mitm.state === 'unknown' ? (s.mitm.addonState === 'silent' ? 'mitmdump addon silent' : 'mitmdump not reported') : 'mitmdump off';
+  const mitm = s.mitm.state === 'running' ? `mitmdump :${s.mitm.listen.split(':').pop()} up` : s.mitm.state === 'failed' ? 'mitmdump failed' : s.mitm.state === 'starting' ? 'mitmdump starting' : s.mitm.state === 'unknown' ? (s.mitm.addonState === 'silent' ? 'mitmdump addon silent' : 'mitmdump not reported') : 'mitmdump off';
   const dns = s.dns.state === 'running' && s.dns.bind ? ` · DNS ${s.dns.bind}` : '';
   const text = `${nginx} · ${mitm}${dns} · ${b.flows.length} exchange(s)`;
   if (ko) return { text, tone: 'ko' };

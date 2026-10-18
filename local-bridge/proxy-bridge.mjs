@@ -44,6 +44,13 @@
  *                               with Accept: text/plain the answer is the new folder's path alone (for start-proxy.bat)
  *   POST /config                { section, key, value } or { values: [...] }: edits lab.ini (comments kept), renders lab.conf
  *   POST /clear                 empties the in-memory backlog (the session folder is untouched)
+ *   POST /nginx/test · /start · /stop · /reload   nginx -t → { ok, output }; spawn; -s stop then taskkill; -s reload
+ *   POST /nginx/debug { on }    server-level error_log debug in the rendered lab.conf and a reload (Debug handshake)
+ *   GET  /nginx/effective       nginx -T (Show effective config)
+ *   POST /mitm/start · /stop    mitmdump with the A.2 command line, MITMPROXY_SSLKEYLOGFILE in the session folder
+ *   POST /dns/start · /stop     the DNS responder (next M2 component; 501 until then)
+ *   POST /start · /stop         the whole lab in order: consistency check, lab.conf render, nginx -t, session folder,
+ *                               DNS bind, mitmdump, nginx — stop in reverse
  */
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, createReadStream, statSync } from 'node:fs';
@@ -55,7 +62,10 @@ import { FlowStore, IngestError, ESIPA_SCHEMA } from './flow-store.mjs';
 import { LogTail } from './log-tail.mjs';
 import { newSessionDir, newestSessionDir, listSessions, describeSession, sessionFilePath, archiveNginxLogs } from './session-folder.mjs';
 import { parseIni, iniGet, setIniValue } from './ini.mjs';
-import { renderLabConf, resolveBindIp, syncNetworkIni, labConfIsCurrent, fwd, DEFAULT_LAB_CONF, REPO_ROOT } from './lab-conf.mjs';
+import { renderLabConf, resolveBindIp, syncNetworkIni, labConfIsCurrent, labSettings, fwd, DEFAULT_LAB_CONF, REPO_ROOT } from './lab-conf.mjs';
+import { NginxRunner } from './nginx-runner.mjs';
+import { MitmRunner, mitmArgs } from './mitm-runner.mjs';
+import { listeners, excludedRanges, portHints } from './ports.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAG = '[proxy]';
@@ -76,7 +86,8 @@ const ADDON_SILENT_MS = 10000;
 /**
  * Raised whenever the web app needs something new from the bridge: a page
  * newer than the running bridge asks for a restart instead of misreading it.
- * 1: ingest (schema 1), SSE with Last-Event-ID replay, log tail, session folder, lab.ini editing.
+ * 1: ingest (schema 1), SSE with Last-Event-ID replay, log tail, session folder, lab.ini editing;
+ *    process control (/nginx/*, /mitm/*, /start, /stop), port hints — same snapshot shape, so still 1.
  */
 export const BRIDGE_VERSION = 1;
 
@@ -104,6 +115,46 @@ let lastPublished = '';
 const session = { dir: null, startedAt: null };
 const tails = { access: null, error: null, flows: null, mitm: null };
 
+// ---- Runners (PLAN §4.1, §4.2): an executable path ending in .mjs is run through Node (the tests' fakes).
+const NGINX_CONF = fwd(join(REPO_ROOT, 'nginx', 'conf', 'nginx.conf'));
+function exeOf(path) {
+  const p = String(path).trim();
+  return /\.mjs$/i.test(p) ? { exe: process.execPath, argsPrefix: [p] } : { exe: p, argsPrefix: [] };
+}
+let nginx = null;
+let mitm = null;
+function runners() {
+  const nx = exeOf(iniGet(lab, 'paths', 'nginx_exe', 'C:/esipa-lab/nginx/nginx.exe'));
+  if (!nginx || nginx.exe !== nx.exe || nginx.prefix !== nginxPrefix()) {
+    nginx = new NginxRunner({ ...nx, prefix: nginxPrefix(), conf: NGINX_CONF, log: bridgeLog, onChange: publish });
+  }
+  const md = exeOf(iniGet(lab, 'paths', 'mitmdump_exe', 'mitmdump'));
+  const restart = iniGet(lab, 'mitm', 'restart', 'auto') !== 'off';
+  if (!mitm || mitm.exe !== md.exe) mitm = new MitmRunner({ ...md, log: bridgeLog, onChange: publish, restart });
+  mitm.restart = restart;
+  return { nginx, mitm };
+}
+let hints = [];
+let debugHandshake = false;
+
+/** The §4.3 self-check: who holds the lab's ports (own processes left out). */
+function refreshHints() {
+  try {
+    const found = listeners();
+    const own = [process.pid, nginx?.pid, mitm?.pid].filter(Boolean);
+    const settings = safeSettings();
+    hints = portHints({ listenersFound: found, ranges: excludedRanges(), bindIp: settings?.bindIp, httpsPort: settings?.port ?? 443, mitmPort: Number((settings?.mitmListen ?? '127.0.0.1:8080').split(':').pop()), dnsPort: Number(iniGet(lab, 'dns', 'port', '53')), bridgePort: PORT, ownPids: own });
+  } catch (e) {
+    hints = [];
+    bridgeLog(`port check skipped: ${e.message}`);
+  }
+  return hints;
+}
+
+function safeSettings() {
+  try { return labSettings(labText, resolveBindIp(labText).ip); } catch { return null; }
+}
+
 // A page newer than this bridge ignores events it does not know; this bridge forwards every store event as it is.
 store.onEvent((entry) => {
   const text = sseText(entry.event, entry.data, entry.seq);
@@ -112,7 +163,9 @@ store.onEvent((entry) => {
 });
 
 function nginxStatus() {
-  // M1: the pid file is what we have; M2's runner knows the child it spawned.
+  const r = runners().nginx;
+  if (r.state !== 'off') return { ...r.snapshot(), hints: hints.filter((h) => h.port === (safeSettings()?.port ?? 443)), debug: debugHandshake };
+  // Nothing spawned by this bridge: the pid file still tells about an nginx started by start-proxy.bat.
   const pidFile = join(nginxPrefix(), 'logs', 'nginx.pid');
   let pid = null;
   let alive = false;
@@ -120,15 +173,24 @@ function nginxStatus() {
     pid = Number(readFileSync(pidFile, 'utf8').trim()) || null;
     if (pid) { process.kill(pid, 0); alive = true; }
   } catch { alive = false; }
-  return { state: alive ? 'running' : 'off', source: 'pid-file', pid: alive ? pid : null, listen: [], test: null };
+  return { state: alive ? 'running' : 'off', source: 'pid-file', pid: alive ? pid : null, listen: [], test: r.lastTest, error: '', stderrTail: [], hints: hints.filter((h) => h.port === (safeSettings()?.port ?? 443)), debug: debugHandshake };
 }
 
 function mitmStatus() {
   const addon = store.addonStatus(ADDON_SILENT_MS);
+  const r = runners().mitm;
+  const own = r.state !== 'off';
   return {
-    state: addon.state === 'ok' ? 'running' : 'unknown',
-    source: 'addon',
-    pid: null,
+    state: own ? r.state : addon.state === 'ok' ? 'running' : 'off',   // a mitmdump this bridge did not spawn is known only through its addon
+    source: own ? 'runner' : 'addon',
+    pid: r.pid,
+    restarts: r.restarts,
+    lastExit: r.lastExit,
+    error: r.error,
+    stderrTail: r.stderrTail,
+    restart: iniGet(lab, 'mitm', 'restart', 'auto'),
+    args: r.args,
+    hints: hints.filter((h) => h.proto === 'tcp' && h.port === Number((safeSettings()?.mitmListen ?? '127.0.0.1:8080').split(':').pop())),
     listen: iniGet(lab, 'mitm', 'listen', '127.0.0.1:8080'),
     upstream: iniGet(lab, 'eim', 'upstream', ''),
     sni: iniGet(lab, 'eim', 'fqdn', ''),
@@ -161,7 +223,7 @@ function consistency() {
   }
   const mitmListen = iniGet(lab, 'mitm', 'listen', '127.0.0.1:8080');
   const expected = `http://127.0.0.1:${PORT}/ingest`;
-  if (store.addonSeenAt === null && mitmStatus().state === 'running') lines.push({ text: `mitmdump is running but its addon has not reported — its esipa_bridge option must be ${expected}`, tone: 'ko' });
+  if (store.addonSeenAt === null && runners().mitm.state === 'running' && Date.now() - (runners().mitm.startedAt ?? 0) > 15000) lines.push({ text: `mitmdump is running but its addon has not reported — its esipa_bridge option must be ${expected}`, tone: 'ko' });
   void mitmListen;
   return lines;
 }
@@ -175,6 +237,7 @@ function snapshot() {
     mitm: mitmStatus(),
     dns: { state: 'off', bind: null, answers: 0, upstream: null, shadow: iniGet(lab, 'dns', 'shadow', 'on') === 'on', tcp: iniGet(lab, 'dns', 'tcp', 'off') === 'on', queries: 0, note: 'DNS responder: M2' },
     consistency: consistency(),
+    hints,
     flows: store.summary(),
     logs: { count: store.logs.length },
     clients: clients.size,
@@ -282,6 +345,72 @@ function applyConfig(values) {
   return { text: labText, values: lab, bindIp: bind.ip };
 }
 
+// ---- Lab control (PLAN §4.3: POST /start = consistency check, lab.conf render, nginx -t, DNS bind, mitmdump, nginx)
+
+/** Renders lab.conf from the current lab.ini (debug level forced while Debug handshake is on); returns the settings. */
+function renderNow() {
+  const bind = resolveBindIp(labText);
+  const text = debugHandshake ? setIniValue(labText, 'front', 'error_level', 'debug') : labText;
+  writeFileSync(LAB_CONF, renderLabConf(text, bind.ip));
+  if (bind.source === 'auto' && existsSync(NETWORK_INI)) {
+    const net = readFileSync(NETWORK_INI, 'utf8');
+    const synced = syncNetworkIni(net, bind.ip);
+    if (synced !== net) writeFileSync(NETWORK_INI, synced);
+  }
+  return labSettings(labText, bind.ip);
+}
+
+function listenOf(settings) {
+  return settings.bindIp === '127.0.0.1' ? [`127.0.0.1:${settings.port}`] : [`${settings.bindIp}:${settings.port}`, `127.0.0.1:${settings.port}`];
+}
+
+async function startMitm() {
+  const { mitm: m } = runners();
+  if (!session.dir) newSession();
+  const trusted = iniGet(lab, 'eim', 'trusted_ca', 'ci-root.pem');
+  const pkiDir = fwd(iniGet(lab, 'paths', 'pki_dir', join(REPO_ROOT, 'pki')));
+  const args = mitmArgs({
+    upstream: iniGet(lab, 'eim', 'upstream', 'https://eim.test.example:443'),
+    listen: iniGet(lab, 'mitm', 'listen', '127.0.0.1:8080'),
+    sni: iniGet(lab, 'eim', 'fqdn', 'eim.test.example'),
+    sessionDir: session.dir,
+    bridgeUrl: `http://${HOST}:${PORT}/ingest`,
+    trustedCa: /^[A-Za-z]:|^[\\/]/.test(trusted) ? fwd(trusted) : `${pkiDir}/${trusted}`,
+    tcpTimeoutS: Number(iniGet(lab, 'mitm', 'tcp_timeout_s', '600')) || 600,
+    addon: fwd(join(HERE, 'esipa_tap.py')),
+    web: iniGet(lab, 'mitm', 'mitmweb', 'off') === 'on',
+  });
+  m.startedAt = Date.now();
+  return m.start({ args, sessionDir: session.dir, keylog: iniGet(lab, 'mitm', 'keylog', 'on') !== 'off' });
+}
+
+async function startLab() {
+  const ko = consistency().filter((c) => c.tone === 'ko' && !/addon has not reported/.test(c.text));
+  if (ko.length) throw new BridgeError(409, 'CONSISTENCY', ko.map((c) => c.text).join('\n'));
+  let settings;
+  try { settings = renderNow(); } catch (e) { throw new BridgeError(409, 'LAB_INI', e.message); }
+  const { nginx: n } = runners();
+  const t = n.test();
+  if (!t.ok) { refreshHints(); throw new BridgeError(409, 'NGINX_TEST', t.output); }
+  if (!session.dir || store.summary().count > 0) newSession();
+  const dnsNote = iniGet(lab, 'dns', 'mode', 'bridge') === 'off' ? 'DNS responder off ([dns] mode = off)' : 'DNS responder: next M2 component — not started';
+  bridgeLog(dnsNote);
+  const m = await startMitm();
+  const ng = await n.start(listenOf(settings));
+  if (!ng.ok) refreshHints();
+  publish();
+  return { ok: ng.ok && m.ok, session: fwd(session.dir), nginx: ng, mitm: m, hints: nginxStatus().hints };
+}
+
+async function stopLab() {
+  const { nginx: n, mitm: m } = runners();
+  const ng = await n.stop();
+  const md = await m.stop();
+  if (session.dir) { const copied = archiveNginxLogs(nginxPrefix(), session.dir); if (copied.length) bridgeLog(`session ${fwd(session.dir)}: ${copied.join(', ')} copied in`); }
+  publish();
+  return { ok: true, nginx: ng, mitm: md };
+}
+
 // ---- HTTP
 
 const guard = new OriginGuard({ tag: TAG, file: ALLOWED_FILE, envVar: 'PROXY_BRIDGE_ORIGINS', what: 'the proxy records and nginx logs of this computer', onShutdown: shutdown });
@@ -335,6 +464,7 @@ async function handleGet(req, res, url) {
     return true;
   }
   if (path === '/config') { sendJson(req, res, 200, { path: fwd(LAB_INI), text: labText, values: lab }); return true; }
+  if (path === '/nginx/effective') { sendJson(req, res, 200, runners().nginx.effective()); return true; }
   return false;
 }
 
@@ -370,6 +500,32 @@ async function handlePost(req, res, url) {
     sendJson(req, res, 200, applyConfig(values));
     return true;
   }
+  if (path === '/start') { sendJson(req, res, 200, await startLab()); return true; }
+  if (path === '/stop') { sendJson(req, res, 200, await stopLab()); return true; }
+  if (path === '/nginx/test') { renderNow(); sendJson(req, res, 200, runners().nginx.test()); return true; }
+  if (path === '/nginx/start') {
+    let settings;
+    try { settings = renderNow(); } catch (e) { throw new BridgeError(409, 'LAB_INI', e.message); }
+    const r = await runners().nginx.start(listenOf(settings));
+    if (!r.ok) refreshHints();
+    sendJson(req, res, r.ok ? 200 : 409, { ...r, hints: nginxStatus().hints });
+    return true;
+  }
+  if (path === '/nginx/stop') { sendJson(req, res, 200, await runners().nginx.stop()); return true; }
+  if (path === '/nginx/reload') { renderNow(); sendJson(req, res, 200, runners().nginx.reload()); return true; }
+  if (path === '/nginx/debug') {
+    const body = await readJsonBody(req, MAX_BODY);
+    debugHandshake = body.on !== false;
+    renderNow();
+    const r = runners().nginx.reload();
+    bridgeLog(`Debug handshake ${debugHandshake ? 'on' : 'off'}: lab.conf rendered with error_log ${debugHandshake ? 'debug' : iniGet(lab, 'front', 'error_level', 'info')} and ${r.ok ? 'nginx reloaded' : 'nginx not reloaded (' + r.output + ')'}`);
+    publish();
+    sendJson(req, res, 200, { ok: true, debug: debugHandshake, reload: r });
+    return true;
+  }
+  if (path === '/mitm/start') { const r = await startMitm(); sendJson(req, res, r.ok ? 200 : 409, r); return true; }
+  if (path === '/mitm/stop') { sendJson(req, res, 200, await runners().mitm.stop()); return true; }
+  if (path === '/dns/start' || path === '/dns/stop') throw new BridgeError(501, 'NOT_IMPLEMENTED', 'the DNS responder is the next M2 component');
   if (path === '/clear') {
     store.clear();
     publish();
@@ -421,6 +577,9 @@ server.on('error', (err) => {
 });
 
 function shutdown() {
+  // The children the bridge spawned go with it (nginx started by hand is left alone: its pid is not ours).
+  if (mitm?.child) { mitm.stopping = true; mitm.child.kill(); }
+  if (nginx?.child && nginx.child.exitCode === null) nginx.child.kill();
   for (const t of Object.values(tails)) t?.stop();
   for (const res of clients) res.end();
   server.close();
@@ -434,6 +593,8 @@ export function start() {
     guard.announce();
     checkElevation((value) => { elevated = value; publish(); });
     startNginxTails();
+    runners();
+    for (const h of refreshHints()) console.log(`${TAG} ${h.tone}: ${h.text}`);
     const dir = sessionArg ? resolve(sessionArg) : newestSessionDir(sessionsDir());
     if (dir && existsSync(dir)) {
       openSession(dir, { fromStart: true });

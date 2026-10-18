@@ -36,11 +36,11 @@ reads the matching `VITE_PROXY_BRIDGE_URL` at build time). It reads
 sessions folder, the nginx prefix whose `logs/` it tails, and the eIM
 settings it reports.
 
-In M1 the bridge does not start nginx or mitmdump: `start-proxy.bat` does, and
-when the bridge is running it asks the bridge for the session folder
-(`POST /session/new`) and points the addon at `POST /ingest`. Process control
-from the page (`/start`, `/stop`, `/nginx/*`, `/mitm/*`, `/dns/*`) comes with
-M2.
+The bridge starts and stops nginx and mitmdump itself (`POST /start`,
+`/stop`, `/nginx/*`, `/mitm/*`, below); `start-proxy.bat` remains the manual
+path and, when the bridge is running, asks it for the session folder
+(`POST /session/new`) and points the addon at `POST /ingest`. The DNS
+responder (`/dns/*`) is the next M2 component.
 
 ### How it works
 
@@ -85,6 +85,29 @@ M2.
   writes the address into `network.ini [bearer]`.
 - `POST /clear` — empties the in-memory backlog; the session folder is
   untouched.
+- `POST /start` — the whole lab in order: the consistency check (`409
+  CONSISTENCY` with the `ko` lines), `lab.conf` rendered from `lab.ini`
+  (`409 LAB_INI`), `nginx -t` (`409 NGINX_TEST` with its output; nothing is
+  started), a new session folder when the current one holds exchanges, the
+  DNS responder (next component), mitmdump, then nginx. Answers
+  `{ ok, session, nginx, mitm, hints }`. `POST /stop` takes them down in
+  reverse and copies nginx's logs into the session folder.
+- `POST /nginx/test` · `/start` · `/stop` · `/reload` — `nginx -t -p <prefix>
+  -c <repository>/nginx/conf/nginx.conf` → `{ ok, output }`; the same pair to
+  start (state from the master pid in `<prefix>/logs/nginx.pid`); `-s stop`
+  then, after 1.5 s, `taskkill /PID <master> /T /F`; `-s reload` after a
+  fresh render. `POST /nginx/debug { on }` renders the server-level
+  `error_log … debug` and reloads (*Debug handshake*); `GET /nginx/effective`
+  is `nginx -T`.
+- `POST /mitm/start` · `/stop` — mitmdump with the command line of PLAN A.2
+  (`MITMPROXY_SSLKEYLOGFILE` in the session folder, console lines into `log`
+  events and `<session>/mitmdump.log`); an unexpected exit is named
+  ("`Address already in use` on 127.0.0.1:8080…") and, with `[mitm] restart =
+  auto`, followed by up to 3 restarts (2 s, 4 s, 8 s); nginx keeps running.
+- The snapshot's `hints` (and `nginx.hints`, `mitm.hints`) carry the port
+  self-check: who holds TCP 443 / 8080 / 8734 / 8735 and UDP 53 (HTTP.sys,
+  SharedAccess, another mitmdump…) and the Windows excluded port ranges, with
+  the sentence of PLAN A.9 for each.
 
 The addon's `flows.jsonl` is tailed too (`fs.watchFile` every 500 ms): a
 record whose `POST /ingest` never arrived — bridge restarted, queue full — is
