@@ -41,8 +41,9 @@ the plan's §2 table:
   bytes whatever `ssl_buffer_size` says; `ssl_buffer_size 4k` stays as the
   upper bound. The s_client check of PLAN A.7 can add `-maxfraglen 512` to
   reproduce the eUICC's record size (verified on the Linux nginx 1.31.7 /
-  OpenSSL 3.5.9 build in M0: "Maximum Fragment Length: 512" in s_client's
-  output and 512-byte application records).
+  OpenSSL 3.5.9 build in M0: with `-maxfraglen 512 -tlsextdebug` s_client
+  prints `TLS server extension "max fragment length" (id=1), len=1`, i.e.
+  nginx accepted the 512-byte limit).
 - **No `session_ticket`, no `extended_master_secret`, no `renegotiation_info`**
   extension is offered, so `ssl_session_tickets off` and `ssl_session_cache
   off` change nothing on the wire for this client; they stay for the TLS 1.3
