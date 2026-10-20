@@ -1,0 +1,17 @@
+# pki/ci-root.cnf — test CI root (SGP.22 v3.1 Table 10 CERT.CI.SIG profile, SGP.26 v3.0.2 Table 1 shape).
+# Used by make-test-pki.ps1: openssl req -new -x509 -config ci-root.cnf -extensions v3_ci
+[ req ]
+prompt             = no
+distinguished_name = dn
+string_mask        = utf8only
+
+[ dn ]
+C  = DE
+CN = Test CI
+
+[ v3_ci ]
+basicConstraints       = critical, CA:TRUE
+keyUsage               = critical, keyCertSign, cRLSign
+certificatePolicies    = critical, 2.23.146.1.2.1.0
+subjectKeyIdentifier   = hash
+subjectAltName         = RID:2.999.1
